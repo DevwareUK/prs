@@ -10,7 +10,7 @@ The repository does not execute a model, require an AI-provider API key, or dist
 
 Prerequisites:
 
-- Node.js 24 LTS
+- Node.js 24 LTS (CI uses 24.24.0)
 - pnpm 10.34.10
 - Git
 - GitHub CLI (`gh`), authenticated for GitHub-backed commands; local setup and workflows with both integrations disabled can run without it
