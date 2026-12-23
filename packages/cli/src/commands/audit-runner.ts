@@ -5,6 +5,7 @@ import { getCliArgs,getDefaultRepoRoot,getRepositoryForge,getIssueTracker } from
 import { loadMediaEvidenceForPublication } from "../cli-git";
 import { appendMediaEvidenceSection } from "../media-evidence";
 import { validateReleaseCoverage } from "../release-coverage";
+import { validateUpdateHandoff } from "../update-handoff";
 import { parseAuditCommandArgs } from "./audit";
 
 export async function runAuditCommand(): Promise<void> {
@@ -21,6 +22,13 @@ export async function runAuditCommand(): Promise<void> {
   if (command.action === "validate-coverage") {
     const evidence: unknown = JSON.parse(readFileSync(artifactPath, "utf8"));
     console.log(JSON.stringify(validateReleaseCoverage(evidence), null, 2));
+    return;
+  }
+
+  if (command.action === "validate-handoff") {
+    const input: unknown = JSON.parse(readFileSync(artifactPath, "utf8"));
+    const receipt = readFileSync(resolve(repoRoot, command.coverage));
+    console.log(JSON.stringify(validateUpdateHandoff(input, receipt, command), null, 2));
     return;
   }
 

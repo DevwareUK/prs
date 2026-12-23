@@ -53,6 +53,28 @@ The command reads local version-1 JSON and reports coverage for the inventoried 
 
 A complete lockfile comparison matches the baseline and covers every inventoried entry with a release source observed during the audit run. A missing, stale or partial comparison yields `incomplete` while retaining verified findings from covered entries. Advisory observations appear separately. An empty inventory with no gaps yields `not-applicable`. All three statuses are valid JSON results. Invalid input exits with an error.
 
+## Update handoff
+
+Run these read-only checks in the selected project. Supply the trusted repository name and freshly resolved base SHA independently of the handoff. The example uses a fetched `origin/main`. Keep the reports under the run directory. Consume stdout only on exit zero.
+
+```sh
+set -e
+run=.prs/runs/daily
+repository=example/commerce
+base=$(git rev-parse --verify 'origin/main^{commit}')
+prs audit validate-coverage --file "$run/release-coverage.json" --json > "$run/coverage-report.json"
+prs audit validate-handoff --file "$run/update-handoff.json" --coverage "$run/release-coverage.json" --repository "$repository" --base-sha "$base" --json > "$run/validated.json"
+```
+
+The [version-1 proposal](examples/update-handoff.json) and [paired coverage](examples/update-coverage.json) are dated test fixtures. The command rejects stale evidence. Obtain fresh release and advisory observations from the same run. For the receipt use the lowercase hex SHA-256 of the raw coverage file bytes, including the final newline (`shasum -a 256 "$run/release-coverage.json"`). The digest binds the files together. Authenticate their source separately and keep both outside the candidate PR’s control.
+
+- Input requires exactly `version: 1`, `repository` (owner/repo), `baseSha` (40 lowercase hex), `coverageSha256` and `updates`. Unknown fields and unsupported versions fail. Coverage must match the expected repository and revision and have started within the last 24 hours.
+- Each item supplies a stable `issueKey` (e.g. `composer:drupal/graphql_core_schema:1`), `owner`, `releasePath`, `ecosystem`, repository-relative `path`, `package`, `lockedVersion`, `targetVersion`, `compatibilityEvidence` matching the finding’s evidence, `risk` (compatible, major, migration, security or unknown), `exclusions` (strings) and `state` (pending, open, merged, deployed or unknown). Treat these as data. Map allowed owners, release paths and commands in trusted site guidance.
+- Output echoes the four identity fields plus `status: "validated"`, `groups` of `{owner, releasePath, updates}`, `held` items with `reasons`, and `gaps`. An empty group list means no work. Identical rows collapse. Conflicting keys or pin assignments fail. Use only validated groups. Never interpret a successful validation as permission to write.
+- Only pending, compatible, unexcluded upgrades with one verified compatible finding and complete independent advisory and release checks qualify. Use increasing stable x.y.z versions within a major (within a minor for 0.x), with optional v prefix. Route unsupported versions, scheduled preparation and exceptions to manual review. Incomplete lockfile observations hold their scope. Unbounded inventory gaps hold all work. Preserve existing coverage-only files for reporting.
+- Before preparation, revalidate against the current base. Serialize per project, reconcile stable issue markers and live implementation PRs including recently closed work, then reuse or skip matching work. Stop when state is uncertain. Bare discovery and project-bound JDI publication grant no implementation authority.
+- The separately authorized site updater must verify an independent approval on the exact proposed head, every configured required check passing for that head, unchanged fresh base, and the precise merged commit on the intended branch. Preserve that merge receipt separately from later evidence that the site actually deployed the revision. Deployment, rollback and scheduling belong to the site.
+
 ## Issue tools
 
 | Command | Behaviour |

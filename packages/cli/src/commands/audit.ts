@@ -13,6 +13,12 @@ function parseTargetNumber(rawValue: string | undefined): number {
 }
 
 export type AuditCommandOptions = { action: "validate-coverage"; filePath: string } | {
+  action: "validate-handoff";
+  filePath: string;
+  coverage: string;
+  repository: string;
+  baseSha: string;
+} | {
   action: "publish";
   target: AuditTarget;
   filePath: string;
@@ -26,6 +32,9 @@ const AUDIT_PUBLISH_USAGE =
 
 export const AUDIT_COVERAGE_USAGE = "prs audit validate-coverage --file <path> --json";
 
+export const AUDIT_HANDOFF_USAGE =
+  "prs audit validate-handoff --file <path> --coverage <path> --repository <owner/repo> --base-sha <sha> --json";
+
 export function parseAuditCommandArgs(args: string[]): AuditCommandOptions {
   const auditArgs = args[0] === "audit" ? args.slice(1) : args;
   const subcommand = auditArgs[0];
@@ -38,8 +47,20 @@ export function parseAuditCommandArgs(args: string[]): AuditCommandOptions {
     if (!values.file || !values.json) throw new Error(`Usage: ${AUDIT_COVERAGE_USAGE}`);
     return { action: "validate-coverage", filePath: values.file };
   }
+  if (subcommand === "validate-handoff") {
+    const { values } = parseArgs({
+      args: auditArgs.slice(1),
+      options: {
+        file: { type: "string" }, coverage: { type: "string" }, repository: { type: "string" },
+        "base-sha": { type: "string" }, json: { type: "boolean" },
+      },
+    });
+    const { file, coverage, repository, "base-sha": baseSha, json } = values;
+    if (!file || !coverage || !repository || !baseSha || !json) throw new Error(`Usage: ${AUDIT_HANDOFF_USAGE}`);
+    return { action: "validate-handoff", filePath: file, coverage, repository, baseSha };
+  }
   if (subcommand !== "publish") {
-    throw new Error(`${AUDIT_PUBLISH_USAGE}\n       ${AUDIT_COVERAGE_USAGE}`);
+    throw new Error(`${AUDIT_PUBLISH_USAGE}\n       ${AUDIT_COVERAGE_USAGE}\n       ${AUDIT_HANDOFF_USAGE}`);
   }
 
   const optionArgs = auditArgs.slice(1);

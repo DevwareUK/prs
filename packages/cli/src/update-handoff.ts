@@ -1,0 +1,88 @@
+import { createHash } from "node:crypto";
+import { UpdateHandoff, type UpdateProposal } from "@prs/contracts";
+import { validateReleaseCoverage } from "./release-coverage";
+
+type Coverage = ReturnType<typeof validateReleaseCoverage>;
+
+function supportedUpgrade(from: string, to: string) {
+  const stable = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+  const previous = stable.exec(from)?.slice(1).map(Number);
+  const next = stable.exec(to)?.slice(1).map(Number);
+  if (!previous?.every(Number.isSafeInteger) || !next?.every(Number.isSafeInteger)) return false;
+  // A minor change before 1.0 can introduce a breaking change.
+  return previous[0] === next[0] && (previous[0] > 0 && previous[1] < next[1] ||
+    previous[1] === next[1] && previous[2] < next[2]);
+}
+
+function holdReasons(item: UpdateProposal, coverage: Coverage, now: number) {
+  const reasons: string[] = [];
+  if (item.state !== "pending") reasons.push(item.state);
+  if (item.risk !== "compatible") reasons.push(item.risk);
+  if (item.exclusions.length) reasons.push("excluded");
+  if (!supportedUpgrade(item.lockedVersion, item.targetVersion)) reasons.push("unsupported-version");
+  if (coverage.inventoryGaps.length) reasons.push("inventory-gaps");
+  const matches = (scope: { path: string; ecosystem: string }) =>
+    scope.path === item.path && scope.ecosystem === item.ecosystem;
+  const lock = coverage.lockfiles.find(matches);
+  if (!lock || lock.status !== "complete" || !lock.checkedCount) reasons.push("incomplete-release");
+  const advisories = coverage.advisories.filter(matches);
+  if (!advisories.length || advisories.some(row =>
+    row.repository !== coverage.baseline.repository || row.revision !== coverage.baseline.revision ||
+    !row.sources.length || row.gaps.length || row.checkedCount !== lock?.packageCount ||
+    Date.parse(row.observedAt) < Date.parse(coverage.startedAt) || Date.parse(row.observedAt) > now
+  )) reasons.push("incomplete-advisory");
+  const findings = lock?.findings.filter(row => row.package === item.package && row.lockedVersion === item.lockedVersion);
+  const finding = findings?.[0];
+  if (findings?.length !== 1 || !finding || finding.status !== "compatible" ||
+      finding.targetVersion !== item.targetVersion || finding.evidence !== item.compatibilityEvidence) {
+    reasons.push("unverified-finding");
+  } else if (finding.schedule?.preparation && finding.schedule.preparation.status !== "paused") {
+    reasons.push("existing-preparation");
+  }
+  return reasons;
+}
+
+export function validateUpdateHandoff(input: unknown, receipt: Buffer, expected: {
+  repository: string; baseSha: string;
+}, now = Date.now()) {
+  const coverage = validateReleaseCoverage(JSON.parse(receipt.toString("utf8")), now);
+  const parsed = UpdateHandoff.safeParse(input);
+  if (!parsed.success) {
+    throw new Error(`Invalid update handoff: ${parsed.error.issues.map(i => i.path.join(".")).join(", ")}`);
+  }
+  const { updates, ...identity } = parsed.data;
+  if (identity.repository !== expected.repository || identity.baseSha !== expected.baseSha ||
+      coverage.baseline.repository !== expected.repository || coverage.baseline.revision !== expected.baseSha) {
+    throw new Error("Update handoff baseline does not match the selected repository and revision.");
+  }
+  if (createHash("sha256").update(receipt).digest("hex") !== identity.coverageSha256) {
+    throw new Error("Release coverage receipt digest mismatch.");
+  }
+  if (now - Date.parse(coverage.startedAt) > 24 * 60 * 60 * 1000) throw new Error("Stale audit run.");
+
+  const keys = new Map<string, UpdateProposal>();
+  const pins = new Set<string>();
+  const groups = new Map<string, { owner: string; releasePath: string; updates: UpdateProposal[] }>();
+  const held: (UpdateProposal & { reasons: string[] })[] = [];
+  for (const item of updates.sort((a, b) => a.issueKey < b.issueKey ? -1 : a.issueKey > b.issueKey ? 1 : 0)) {
+    const { issueKey, ecosystem, path, owner, releasePath } = item;
+    const pin = JSON.stringify([ecosystem, path, item.package, item.lockedVersion]);
+    const previous = keys.get(issueKey);
+    if (previous && JSON.stringify(previous) === JSON.stringify(item)) continue;
+    if (previous || pins.has(pin)) throw new Error("Conflicting update keys or pin proposals.");
+    pins.add(pin);
+    keys.set(issueKey, item);
+    const reasons = holdReasons(item, coverage, now);
+    if (reasons.length) {
+      held.push({ ...item, reasons });
+      continue;
+    }
+    const groupKey = JSON.stringify([owner, releasePath]);
+    const group = groups.get(groupKey) ?? { owner, releasePath, updates: [] as UpdateProposal[] };
+    group.updates.push(item);
+    groups.set(groupKey, group);
+  }
+  const gaps = [...coverage.inventoryGaps, ...coverage.lockfiles.flatMap(lock => lock.gaps),
+    ...coverage.advisories.flatMap(observation => observation.gaps)];
+  return { ...identity, status: "validated", groups: [...groups.values()], held, gaps };
+}

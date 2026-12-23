@@ -68,6 +68,8 @@ In a PRS-configured checkout, invoke the `prs-update-audit` skill in Codex, Clau
 
 Invoke the skill as `prs-update-audit --jdi` to authorize publication of the verified backlog for the selected project. A host schedule can run it daily when you explicitly authorize the same invocation for a named project and bind the schedule to that checkout. An identical rerun compares live issues, comments and labels and skips matching writes. The audit keeps evidence and retry receipts under `.prs/runs` and reports gaps alongside its results.
 
+After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh your host with `prs skills install codex` (or `claude-code` or `copilot`). Run `prs skills validate --json` before enabling a consumer. Local `prs audit validate-handoff` checks the [daily update handoff](docs/cli-reference.md#update-handoff) against its coverage file and independently supplied repository and base SHA. A separate updater can prepare the validated groups under its own authorization. Neither validation nor JDI enables merges, deployment or schedules.
+
 ## Workflow
 
 For `prs-create`, the active agent uses Superpowers brainstorming to settle requirements and write and self-review each specification. It then uses Superpowers writing-plans to write and self-review each implementation plan and prepares the exact issue draft or linked set, without pausing for intermediate artifact approvals. Both files are required even for bounded work and stay under `.prs/runs`; the PRS locality rules override Superpowers document-path and commit defaults. Missing required skills block the workflow with a next action.
@@ -142,6 +144,7 @@ prs tool pr list [--actionable] --json
 prs tool pr ready <pr-number> [--unattended|--auto|--jdi] --json
 
 prs audit validate-coverage --file <path> --json
+prs audit validate-handoff --file <path> --coverage <path> --repository <owner/repo> --base-sha <sha> --json
 prs audit publish (--issue <number>|--pr <number>) --file <path> --section <name>
                   [--local-run <path>] [--media-manifest <path>]
 prs tool token-usage render --file <path> --output <path> --json

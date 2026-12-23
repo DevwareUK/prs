@@ -45,6 +45,14 @@ For each actionable item, prepare an H1-titled issue draft, an issue-specific sp
 
 Use a stable issue marker such as `<!-- prs:update-audit:<key> -->` in newly drafted bodies. Derive the key from the component or delivery group, affected pin scope and advisory or update line so a repeated run can find the same work. Look up the marker and semantic coverage, including pre-existing issues without a marker. Keep stable titles for open work. Confirm that any matching title belongs to the same backlog item because PRS can reuse an open issue by title. Resolve unrelated title collisions in the packet before publication. Keep volatile fields such as the audit timestamp and receipt path in local evidence so identical findings produce identical issue text.
 
+## Update handoff
+
+Use this skill as the sole discovery workflow. Read the selected repository’s inventory, pin ownership, exclusions, release paths and local verification guidance. Save version-1 `update-handoff.json` alongside the raw coverage JSON before publication. Use the [handoff contract and example](https://github.com/DevwareUK/prs/blob/main/docs/cli-reference.md#update-handoff). Bind the repository and full base SHA to the current checkout and calculate `coverageSha256` from the exact coverage file. Include an independent advisory observation for each proposed scope. Use one stable component key per pin in the issue body, including each key in a grouped issue. Keep keys independent of run time and patch version. Record `open` for pre-existing implementation work, `merged` for a verified merge and `deployed` only for an independently verified deployment. Use `unknown` when live evidence is missing.
+
+Run `prs audit validate-handoff --file .prs/runs/<run>/update-handoff.json --coverage .prs/runs/<run>/release-coverage.json --repository <owner/repo> --base-sha <sha> --json` before any remote write. Stop on failure, including unsupported versions. Retain the validated report and surface all gaps and held reasons. A bare audit grants no write access. JDI covers only project-bound backlog publication.
+
+Only a separately authorized updater may consume validated groups. Refresh the base, live issue markers and PRs before each attempt, reuse matching work and stop on uncertainty. Require independent review of the exact head, named passing checks and a fresh base immediately before merge. Verify the exact merge result on the target branch. Keep deployment and schedules under site control.
+
 ## Interactive publication
 
 Use the unified approval workflow in `prs-create` for new issues and `prs-issue` refinement for existing artifacts. Show one complete packet with the repository, exact drafts, specifications, plans, existing-issue amendments, and requested label changes or definitions. Obtain one explicit user approval of the exact packet and targets before any remote write. Present a complete revised packet for fresh approval if content or targets change.
