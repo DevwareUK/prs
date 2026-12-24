@@ -6,3 +6,4 @@ export * from "./issue-draft";
 export * from "./repository-config";
 export * from "./token-usage";
 export * from "./release-coverage";
+export * from "./update-handoff";

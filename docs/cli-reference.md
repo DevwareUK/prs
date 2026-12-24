@@ -53,6 +53,86 @@ The command reads local version-1 JSON and reports coverage for the inventoried 
 
 A complete lockfile comparison matches the baseline and covers every inventoried entry with a release source observed during the audit run. A missing, stale or partial comparison yields `incomplete` while retaining verified findings from covered entries. Advisory observations appear separately. An empty inventory with no gaps yields `not-applicable`. All three statuses are valid JSON results. Invalid input exits with an error.
 
+## Update handoff
+
+Run these read-only checks in the selected project. Supply the trusted repository name and freshly resolved base SHA independently of the handoff. The example uses a fetched `origin/main`. Keep the reports under the run directory. Consume stdout only on exit zero.
+
+```sh
+set -e
+run=.prs/runs/daily
+repository=example/commerce
+base=$(git rev-parse --verify 'origin/main^{commit}')
+prs audit validate-coverage --file "$run/release-coverage.json" --json > "$run/coverage-report.json"
+prs audit validate-handoff --file "$run/update-handoff.json" --coverage "$run/release-coverage.json" --repository "$repository" --base-sha "$base" --json > "$run/validated.json"
+```
+
+The [version-1 proposal](examples/update-handoff.json) and [paired coverage](examples/update-coverage.json) are dated test fixtures. The command rejects stale evidence. Obtain fresh release and advisory observations from the same run. For the receipt use the lowercase hex SHA-256 of the raw coverage file bytes, including the final newline (`shasum -a 256 "$run/release-coverage.json"`). The digest binds the files together. Authenticate their source separately and keep both outside the candidate PR’s control.
+
+- Input requires exactly `version: 1`, `repository` (owner/repo), `baseSha` (40 lowercase hex), `coverageSha256` and `updates`. Unknown fields and unsupported versions fail. Coverage must match the expected repository and revision and have started within the last 24 hours.
+- Each item supplies a stable `issueKey` (e.g. `composer:drupal/graphql_core_schema:1`), `owner`, `releasePath`, `ecosystem`, repository-relative `path`, `package`, `lockedVersion`, `targetVersion`, `compatibilityEvidence` matching the finding’s evidence, `risk` (compatible, major, migration, security or unknown), `exclusions` (strings) and `state` (pending, open, merged, deployed or unknown). Treat these as data. Map allowed owners, release paths and commands in trusted site guidance.
+- Output echoes the four identity fields plus `status: "validated"`, `groups` of `{owner, releasePath, updates}`, `held` items with `reasons`, and `gaps`. An empty group list means no work. Identical rows collapse. Conflicting keys or pin assignments fail. Use only validated groups. Never interpret a successful validation as permission to write.
+- Only pending, compatible, unexcluded upgrades with one verified compatible finding and complete independent advisory and release checks qualify. Use increasing stable x.y.z versions within a major (within a minor for 0.x), with optional v prefix. Route unsupported versions, scheduled preparation and exceptions to manual review. Incomplete lockfile observations hold their scope. Unbounded inventory gaps hold all work. Preserve existing coverage-only files for reporting.
+- Before preparation, revalidate against the current base. Serialize per project, reconcile stable issue markers and live implementation PRs including recently closed work, then reuse or skip matching work. Stop when state is uncertain. Bare discovery and project-bound JDI publication grant no implementation authority.
+- The separately authorized PRS updater must verify an independent approval on the exact proposed head, every configured required check passing for that head, unchanged fresh base, and the precise merged commit on the intended branch. Preserve that merge receipt separately from later evidence that the site actually deployed the revision. The release system independently controls deployment, rollback and scheduling.
+
+## Daily update lifecycle
+
+### Discover and review structure
+
+```sh
+git fetch origin main
+base=$(git rev-parse --verify 'origin/main^{commit}')
+prs audit inventory --base-sha "$base" --json
+```
+
+Inventory reads the supplied Git commit, including its policy owner. It returns the generated inventory, additions, removals and entries requiring review. A move appears as a removal and an addition. It locates common package locks and manifests, JS workspace relationships, toolchain selectors, workflow actions, Docker and Compose images, Composer patch declarations, PHP extension pins and installers. Patch content, private download URLs and checksums stay out of the inventory. Changes to application patches require separate review. Dynamic sources, unconventional syntax, external services and actual runtime versions still need project-specific checks. Treat unresolved scopes as review items. An inventory alone says nothing about release or advisory coverage.
+
+On an authorised branch based on that exact commit, repeat with `--write` to generate `.prs/inventory.lock.json`. Inspect and commit the structural change for review. Keep raw reports out of Git. A stale or absent lock blocks automated changes until the reviewed structure lands. Scope and permission come from the base revision.
+
+### Publish issue evidence
+
+Use the same fresh inputs as the handoff validator. Give each proposed pin a stable `<!-- prs:update-audit:<key> -->` line in the issue, including every individual key in a grouped issue. Preview with the draft before creating work. After publication of the specification and plan, replace the draft argument with the existing issue number.
+
+```sh
+prs audit evidence --draft-file "$run/issue.md" --file "$run/update-handoff.json" --coverage "$run/release-coverage.json" --base-sha "$base" --json
+prs audit evidence --issue "$issue" --file "$run/update-handoff.json" --coverage "$run/release-coverage.json" --base-sha "$base" --json
+```
+
+Check that the output is appropriate for the repository audience. Add `--publish` only to the approved issue invocation. PRS checks the live main revision before writing, updates one managed comment and reads it back. A retry after a lost response compares the existing comment. Duplicated or missing markers require reconciliation. Count and proposal extracts exclude the private source URLs, notes, logs and run locations. Their SHA-256 values cover compact JSON. The separate original receipt hashes remain private. Time-only observations do not change the public report.
+
+For oversized extracts, preview supplies the exact `archive` string and digest-based `name`. Under separate storage authority, write the string as UTF-8 without an added newline and upload those bytes as that name to the private project's existing `prs-audit-evidence` release. Keep this evidence release separate from production release selection. Publication checks repository privacy, release visibility, asset state and SHA-256 before linking it. If unavailable, hold the work for manual review. PRS never downloads evidence from a comment to decide a merge.
+
+### Prepare, verify and merge
+
+Set project rules in `.prs/update-policy.json`. Start with writes disabled. This example is illustrative. Configure the verified issuer and independent reviewer accounts before activation.
+
+```json
+{
+  "version": 1, "repository": "example/commerce", "owner": "web", "releasePath": "site",
+  "enabled": false, "autoMerge": false, "branch": "maintenance/daily",
+  "checkApp": "example-verifier", "requiredChecks": ["security", "remote-verification"],
+  "reviewers": [], "maxAgeSeconds": 86400,
+  "automaticUpdates": {"patch": true, "minor": true, "major": false},
+  "exceptions": {"drupal/core-recommended": "patch-only", "drupal/commerce_stripe": "manual"}
+}
+```
+
+```sh
+prs audit update --file "$run/update-handoff.json" --coverage "$run/release-coverage.json" --json
+```
+
+The default is a local preview. For a separately authorised write, add `--state-dir <private-directory>` outside the repository and one operation. Use one protected, persistent state directory for all runners for a project, with owner-only permissions. Preserve the same validated inputs across phases. Use a trusted checkout and private storage outside the candidate's control.
+
+| Operation | Effect |
+| --- | --- |
+| `--prepare` | Reconcile project issues and open work. Generate compatible lock changes in a disposable checkout and open one PR. Unsupported changes remain held. |
+| `--verify` | Request independent review and send a `prs-update-verification` repository dispatch. The provider receives version, repository, PR number, base SHA, head SHA, tree and named checks. It can use any trusted implementation that reports those checks through the configured GitHub App. |
+| `--merge` | With `autoMerge` enabled, require fresh evidence, strict protection, independent approval and named checks on the exact head. Confirm the merged commit, its parents and tree on main. |
+
+Same-line Composer and npm edits must preserve declarations and unrelated locked entries. Optional Docker image rules in `images` require an explicitly approved package, version and digest, a single matching Compose source and platform verification. Keep stateful changes and protocol transitions under manual review. Install the tools for the allowed ecosystems on the trusted runner. The updater does not implement its own reviewer or assume that a verification request succeeded.
+
+If a write is ambiguous, retain private records and reconcile that attempt before another action. Stop on unavailable checks, a changed base or head, stale evidence or conflicting work. A merge receipt is evidence of code delivery only. No infrastructure credential, release callback or deployment command is required.
+
 ## Issue tools
 
 | Command | Behaviour |

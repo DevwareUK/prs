@@ -22,6 +22,10 @@ const REQUIRED_OPERATIONS = [
   "prs tool pr ready",
   "prs audit publish",
   "prs audit validate-coverage",
+  "prs audit validate-handoff",
+  "prs audit inventory",
+  "prs audit evidence",
+  "prs audit update",
   "prs tool token-usage render",
   "prs tool token-usage capture",
 ];
@@ -189,6 +193,21 @@ export function validateAgentSkillParity(options: {
       /coverage as incomplete[^.]+while retaining verified findings elsewhere/,
     ].every(requirement => requirement.test(releaseCoverage))) {
       errors.push("prs-update-audit: missing release coverage instructions");
+    }
+    const handoff = installedContent.get("prs-update-audit")
+      ?.split(/^## Update handoff\r?$/m)[1]?.split(/^## /m)[0] ?? "";
+    if (![
+      /prs audit inventory --base-sha/,
+      /prs audit evidence --draft-file/,
+      /prs audit update --file/,
+      /Stop at merge/,
+      /prs audit validate-handoff[^`]+ --json` before any remote write/,
+      /A bare audit grants no write access/,
+      /Only a separately authorized updater may consume validated groups/,
+      /independent review of the exact head, named passing checks and a fresh base/,
+      /Verify the exact merge result on the target branch/,
+    ].every(requirement => requirement.test(handoff))) {
+      errors.push("prs-update-audit: missing update handoff instructions");
     }
     errors.push(...validateGitHubCredentialAccessInstructions(installedContent.get("prs")));
     for (const name of COPILOT_CAPTURE_SKILLS) {

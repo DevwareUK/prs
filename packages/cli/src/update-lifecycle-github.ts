@@ -1,0 +1,253 @@
+import { createGitHubClient } from "./github-client";
+import { verifyEvidenceComment } from "./update-evidence";
+import { generateTree } from "./update-lifecycle-edits";
+import { requireProof, sha, type Plan } from "./update-lifecycle-plan";
+import type { Candidate, Provider } from "./update-lifecycle-run";
+
+export function verifyIssues(plan: Plan, handoff: Buffer, coverage: Buffer, list: (path: string) => any[]) {
+  const all = list("issues?state=open&per_page=100").filter((issue) => !issue.pull_request);
+  const issues = new Map<number, string>();
+  for (const { issueKey } of plan.updates) {
+    const matches = all.filter((issue) => issue.body?.includes("<!-- prs:update-audit:" + issueKey + " -->"));
+    requireProof(
+      matches.length === 1 && Number.isSafeInteger(matches[0].number),
+      "Missing or conflicting audit issue",
+    );
+    issues.set(matches[0].number, matches[0].body);
+  }
+  for (const [number, body] of issues) {
+    const comments = list("issues/" + number + "/comments?per_page=100");
+    const managed = (marker: string) =>
+      comments.filter((c) => c.body?.trimStart().startsWith("<!-- prs:" + marker + " -->"));
+    const evidence = managed("update-evidence");
+    requireProof(
+      managed("issue-spec").length === 1 &&
+        managed("issue-plan").length === 1 &&
+        evidence.length === 1 &&
+        verifyEvidenceComment(evidence[0].body, body, handoff, coverage, plan.policy.repository, plan.baseSha),
+      "Missing or changed managed issue evidence",
+    );
+  }
+  return [...issues.keys()].sort((a, b) => a - b);
+}
+
+export function githubProvider(
+  cwd: string,
+  temp: string,
+  plan: Plan,
+  handoff: Buffer,
+  coverage: Buffer,
+  revalidate: () => void,
+): Provider {
+  const { policy, baseSha, updates } = plan;
+  const client = createGitHubClient({ repoRoot: cwd });
+  const { repository, requiredChecks } = policy;
+  const [owner, repo] = repository.split("/");
+  const branch = policy.branch + "-" + baseSha.slice(0, 12);
+  const prefix = "repos/" + repository + "/";
+  function api(path: string, method = "GET", data?: object, paginate = false): any {
+    const args = [
+      "api",
+      "--hostname",
+      "github.com",
+      path === "graphql" ? path : prefix + path,
+      "-X",
+      method,
+      ...(paginate ? ["--paginate", "--slurp"] : []),
+      ...(data ? ["--input", "-"] : []),
+    ];
+    const result = client.run(args, "Update provider failed", data && JSON.stringify(data));
+    return result ? JSON.parse(result) : null;
+  }
+  function clientUser() {
+    const user = JSON.parse(client.run(["api", "user"], "Cannot verify configured GitHub account"));
+    requireProof(/^[a-z0-9-]+$/i.test(user.login) && Number.isSafeInteger(user.id), "Unknown update actor");
+    return user;
+  }
+  const list = (path: string): any[] => api(path, "GET", undefined, true).flat();
+  const tip = () => api("git/ref/heads/main").object.sha;
+  const commit = (id: string) => api("git/commits/" + id);
+  const pr = (n: number) => api("pulls/" + n);
+  function identify(p: any): Candidate {
+    requireProof(
+      p.state === "open" &&
+        !p.draft &&
+        p.base.ref === "main" &&
+        p.base.repo.full_name === repository &&
+        p.head.repo?.full_name === repository &&
+        sha.test(p.head.sha),
+      "Closed or unrelated maintenance PR",
+    );
+    const info = commit(p.head.sha);
+    requireProof(
+      info.sha === p.head.sha && info.parents.length === 1 && info.parents[0].sha === baseSha,
+      "Update parent changed",
+    );
+    return {
+      repository,
+      head: p.head.sha,
+      baseSha: p.base.sha,
+      branch: p.head.ref,
+      number: p.number,
+      tree: info.tree.sha,
+      author: p.user.login,
+    };
+  }
+  function confirm() {
+    revalidate();
+    requireProof(tip() === baseSha, "Upstream main moved. Re-audit against the current base.");
+  }
+  return {
+    confirm,
+    issues: () => verifyIssues(plan, handoff, coverage, list),
+    build() {
+      // Git data requests use the configured project account for every write.
+      // Objects remain unreachable until the create-only branch operation.
+      const { tree, files } = generateTree(cwd, temp, plan);
+      const parent = commit(baseSha);
+      confirm();
+      const written = api("git/trees", "POST", { base_tree: parent.tree.sha, tree: files });
+      requireProof(written.sha === tree, "Remote update tree differs from the exact permitted diff");
+      const { login, id } = clientUser();
+      const actor = {
+        name: login,
+        email: id + "+" + login + "@users.noreply.github.com",
+        date: JSON.parse(coverage.toString()).startedAt,
+      };
+      confirm();
+      const result = api("git/commits", "POST", {
+        tree,
+        parents: [baseSha],
+        author: actor,
+        committer: actor,
+        message: "Update audited compatible dependencies",
+      });
+      requireProof(
+        result.tree.sha === tree && result.parents.length === 1 && result.parents[0].sha === baseSha,
+        "Update commit differs from the proposed tree",
+      );
+      return { head: result.sha, tree };
+    },
+    branchHead() {
+      const refs = api("git/matching-refs/heads/" + branch).filter((r: any) => r.ref === "refs/heads/" + branch);
+      requireProof(refs.length <= 1, "Ambiguous maintenance branch");
+      return refs.length ? refs[0].object.sha : null;
+    },
+    push(head) {
+      confirm();
+      api("git/refs", "POST", { ref: "refs/heads/" + branch, sha: head });
+    },
+    pulls() {
+      const current = list("pulls?state=open&per_page=100");
+      const history = api("pulls?state=closed&sort=updated&direction=desc&per_page=100");
+      requireProof(
+        !history.some(
+          (p: any) =>
+            p.head.ref === branch ||
+            (p.merged_at &&
+              updates.some((u) =>
+                p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@" + u.targetVersion + " -->"),
+              )),
+        ),
+        "Closed or recently merged maintenance work requires reconciliation",
+      );
+      return current
+        .filter(
+          (p) =>
+            p.head.ref === policy.branch ||
+            p.head.ref.startsWith(policy.branch + "-") ||
+            updates.some((u) => p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@")),
+        )
+        .map(identify);
+    },
+    open(issues) {
+      confirm();
+      const body = [
+        "Review the exact head and required checks before merging.",
+        "",
+        ...issues.map((number) => "Refs #" + number),
+        "",
+        ...updates.map(
+          (u) =>
+            "- `" +
+            u.package +
+            "` " +
+            u.lockedVersion +
+            " → " +
+            u.targetVersion +
+            " <!-- prs:update-pr:" +
+            u.issueKey +
+            "@" +
+            u.targetVersion +
+            " -->",
+        ),
+      ].join("\n");
+      api("pulls", "POST", { head: branch, base: "main", title: "Update audited compatible dependencies", body });
+    },
+    pull: (number) => identify(pr(number)),
+    requestReview({ number }, reviewers) {
+      confirm();
+      api("pulls/" + number + "/requested_reviewers", "POST", { reviewers });
+    },
+    requestVerification({ number, head, tree }) {
+      confirm();
+      api("dispatches", "POST", {
+        event_type: "prs-update-verification",
+        client_payload: { version: 1, repository, number, baseSha, head, tree, checks: requiredChecks },
+      });
+    },
+    live({ number, head }) {
+      const pull = pr(number);
+      const identity = identify(pull);
+      const { total_count, check_runs } = api("commits/" + head + "/check-runs?per_page=100");
+      const reviews = list("pulls/" + number + "/reviews?per_page=100");
+      const protection = api("branches/main/protection/required_status_checks");
+      requireProof(total_count === check_runs.length, "Incomplete check evidence");
+      const query =
+        "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){" +
+        "pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}";
+      const response = api("graphql", "POST", { query, variables: { owner, repo, number } });
+      requireProof(!response.errors, "Incomplete review evidence");
+      const threads = response.data.repository.pullRequest.reviewThreads;
+      return {
+        ...identity,
+        tip: tip(),
+        checks: check_runs,
+        reviews,
+        closed: pull.state !== "open",
+        mergeable: pull.mergeable === true && pull.mergeable_state === "clean",
+        strict: protection.strict === true && requiredChecks.every((name) => protection.contexts.includes(name)),
+        unresolved:
+          threads.pageInfo.hasNextPage !== false || threads.nodes.some((t: any) => t.isResolved !== true),
+      };
+    },
+    merge({ number, head }) {
+      confirm();
+      api("pulls/" + number + "/merge", "PUT", { sha: head, merge_method: "merge" });
+    },
+    landed({ number, head }) {
+      const pull = pr(number);
+      if (!pull.merged || pull.head.sha !== head || pull.base.ref !== "main" || !sha.test(pull.merge_commit_sha))
+        return null;
+      const result = commit(pull.merge_commit_sha);
+      requireProof(
+        result.parents.length === 2 && result.sha === pull.merge_commit_sha,
+        "Unexpected merge strategy",
+      );
+      const current = tip();
+      if (current !== result.sha) {
+        const comparison = api("compare/" + result.sha + "..." + current);
+        requireProof(
+          comparison.status === "ahead" && comparison.merge_base_commit.sha === result.sha,
+          "Landed commit is no longer on main",
+        );
+      }
+      return {
+        sha: result.sha,
+        tree: result.tree.sha,
+        baseSha: result.parents[0].sha,
+        head: result.parents[1].sha,
+      };
+    },
+  };
+}
