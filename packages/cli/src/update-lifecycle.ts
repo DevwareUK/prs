@@ -1,0 +1,134 @@
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { parseArgs } from "node:util";
+import { validateReleaseCoverage } from "./release-coverage";
+import { validateUpdateHandoff } from "./update-handoff";
+import { discoverInventory } from "./update-inventory";
+import { git } from "./update-lifecycle-edits";
+import { githubProvider } from "./update-lifecycle-github";
+import { hash, planUpdates, requireProof, sha, type Policy } from "./update-lifecycle-plan";
+import { executeLifecycle } from "./update-lifecycle-run";
+
+function externalState(cwd: string, root: string, repository: string) {
+  const outside = (dir: string) => {
+    const path = relative(cwd, dir);
+    return path === ".." || path.startsWith(".." + sep);
+  };
+  const path = resolve(cwd, root);
+  let parent = path;
+  while (!existsSync(parent)) parent = dirname(parent);
+  requireProof(
+    outside(resolve(realpathSync(parent), relative(parent, path))),
+    "Keep private update state outside the checkout",
+  );
+  let current = path;
+  for (const piece of ["", ...repository.split("/")]) {
+    current = join(current, piece);
+    if (!existsSync(current)) mkdirSync(current, { recursive: true, mode: 0o700 });
+    const stat = lstatSync(current);
+    requireProof(
+      stat.isDirectory() &&
+        !(stat.mode & 0o077) &&
+        outside(realpathSync(current)) &&
+        (process.getuid === undefined || stat.uid === process.getuid()),
+      "Private update state must be an owned mode-0700 directory",
+    );
+  }
+  return current;
+}
+
+export function runUpdateLifecycle(args: string[], cwd: string) {
+  const { values, tokens } = parseArgs({
+    args,
+    tokens: true,
+    options: {
+      file: { type: "string" },
+      coverage: { type: "string" },
+      "state-dir": { type: "string" },
+      json: { type: "boolean" },
+      prepare: { type: "boolean" },
+      verify: { type: "boolean" },
+      merge: { type: "boolean" },
+    },
+  });
+  const modes = (["prepare", "verify", "merge"] as const).filter((mode) => values[mode]);
+  requireProof(
+    values.file &&
+      values.coverage &&
+      modes.length <= 1 &&
+      (!modes.length || values["state-dir"]) &&
+      tokens.length === Object.keys(values).length,
+    "Expected --file HANDOFF --coverage COVERAGE [--state-dir PRIVATE_DIR --prepare|--verify|--merge] [--json]",
+  );
+  cwd = realpathSync(cwd);
+  const handoffPath = resolve(cwd, values.file),
+    coveragePath = resolve(cwd, values.coverage);
+  const handoff = readFileSync(handoffPath),
+    coverage = readFileSync(coveragePath);
+  const input = JSON.parse(handoff.toString());
+  const { baseSha } = input;
+  requireProof(typeof baseSha === "string" && sha.test(baseSha), "Expected a full audited commit SHA");
+  const readAtBase = (file: string) => {
+    requireProof(
+      /^100(644|755) blob /.test(git(cwd, "ls-tree", baseSha, "--", file)),
+      "Missing tracked update configuration",
+    );
+    return JSON.parse(git(cwd, "show", baseSha + ":" + file));
+  };
+  const policy: Policy = readAtBase(".prs/update-policy.json");
+  const { repository } = policy;
+  const validated = validateUpdateHandoff(input, coverage, { repository, baseSha });
+  const approved = readAtBase(".prs/inventory.lock.json");
+  const discovered = discoverInventory(cwd, baseSha);
+  const report = validateReleaseCoverage(JSON.parse(coverage.toString()));
+  const plan = planUpdates(policy, approved, discovered, validated, hash(handoff));
+  const missing = discovered.components.filter(
+    (row) =>
+      ["composer", "npm"].includes(row.type) &&
+      !report.lockfiles.some((lock) => lock.path === row.path && lock.ecosystem === row.type),
+  );
+  if (missing.length) {
+    plan.held.push(
+      ...plan.updates.splice(0).map((u) => ({ issueKey: u.issueKey, reasons: ["incomplete-inventory"] })),
+    );
+    validated.gaps.push(
+      ...missing.map((row) => ({
+        scope: row.path,
+        reason: "missing-lock",
+        detail: "Reviewed lock absent from coverage",
+      })),
+    );
+  }
+  const started = Date.parse(JSON.parse(coverage.toString()).startedAt);
+  function fresh() {
+    requireProof(
+      Date.now() - started <= policy.maxAgeSeconds * 1000 && Date.now() >= started,
+      "Stale update coverage",
+    );
+  }
+  fresh();
+  const { updates, held } = plan;
+  if (!modes.length) return { status: "preview", repository, baseSha, updates, held, gaps: validated.gaps };
+  requireProof(policy.enabled && (modes[0] !== "merge" || policy.autoMerge), "Update operation disabled");
+  const origin = git(cwd, "remote", "get-url", "origin");
+  requireProof(
+    ["https://github.com/" + repository, "git@github.com:" + repository].includes(origin.replace(/\.git$/, "")) &&
+      git(cwd, "remote", "get-url", "--push", "origin") === origin,
+    "Unexpected repository or write remote",
+  );
+  const state = externalState(cwd, values["state-dir"]!, repository);
+  const temp = mkdtempSync(join(realpathSync(tmpdir()), "prs-updates-"));
+  try {
+    const provider = githubProvider(cwd, temp, plan, handoff, coverage, () => {
+      fresh();
+      requireProof(
+        readFileSync(handoffPath).equals(handoff) && readFileSync(coveragePath).equals(coverage),
+        "Update evidence changed during preparation",
+      );
+    });
+    return executeLifecycle(modes[0], plan, state, provider);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}

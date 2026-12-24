@@ -1,0 +1,232 @@
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { UpdateProposal } from "@prs/contracts";
+import type { validateUpdateHandoff } from "./update-handoff";
+
+export function requireProof(value: unknown, reason: string): asserts value {
+  if (!value) throw Error(reason);
+}
+export const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+export const sha = /^[a-f0-9]{40}$/;
+const digest = /^sha256:[a-f0-9]{64}$/;
+const account = /^[a-z0-9][a-z0-9-]{0,38}(?:\[bot\])?$/i;
+const packageName = /^(?:@?[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i;
+const imageName = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)+$/;
+type Image = { package: string; version: string; digest: string };
+export type Policy = {
+  version: number;
+  repository: string;
+  enabled: boolean;
+  autoMerge: boolean;
+  branch: string;
+  owner: string;
+  releasePath: string;
+  requiredChecks: string[];
+  reviewers: string[];
+  maxAgeSeconds: number;
+  checkApp: string;
+  automaticUpdates: { patch: boolean; minor: boolean; major: boolean };
+  exceptions: Record<string, string>;
+  images?: Image[];
+};
+type Inventory = {
+  version: number;
+  components: { type: string; path: string; owner: string; manifest?: string; source?: string }[];
+};
+type Validated = ReturnType<typeof validateUpdateHandoff>;
+export type Edit = UpdateProposal & { digest?: string };
+export type Plan = ReturnType<typeof planUpdates>;
+
+export function validatePolicy(policy: Policy) {
+  const p = policy;
+  requireProof(
+    p.version === 1 &&
+      /^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/i.test(p.repository) &&
+      /^maintenance\/[a-z0-9-]+$/.test(p.branch) &&
+      typeof p.enabled === "boolean" &&
+      typeof p.autoMerge === "boolean" &&
+      p.owner &&
+      p.releasePath &&
+      Number.isSafeInteger(p.maxAgeSeconds) &&
+      p.maxAgeSeconds > 0 &&
+      p.maxAgeSeconds <= 86400 &&
+      Array.isArray(p.requiredChecks) &&
+      p.requiredChecks.length >= 1 &&
+      p.requiredChecks.every((name) => typeof name === "string" && name.trim() === name && name.length > 0) &&
+      new Set(p.requiredChecks).size === p.requiredChecks.length &&
+      Array.isArray(p.reviewers) &&
+      p.reviewers.every((login) => account.test(login)) &&
+      typeof p.checkApp === "string" &&
+      (!p.enabled || (p.reviewers.length > 0 && account.test(p.checkApp))) &&
+      typeof p.automaticUpdates?.patch === "boolean" &&
+      typeof p.automaticUpdates.minor === "boolean" &&
+      p.automaticUpdates.major === false &&
+      p.exceptions &&
+      typeof p.exceptions === "object" &&
+      !Array.isArray(p.exceptions) &&
+      Object.values(p.exceptions).every((v) => ["manual", "patch-only"].includes(v)) &&
+      (p.images === undefined || Array.isArray(p.images)),
+    "Unsupported or incomplete update policy",
+  );
+}
+
+export function planUpdates(
+  policy: Policy,
+  approved: Inventory,
+  discovered: Inventory,
+  validated: Validated,
+  handoffSha256: string,
+) {
+  validatePolicy(policy);
+  requireProof(
+    approved.version === 1 && isDeepStrictEqual(approved, discovered),
+    "Inventory drift requires a separate reviewed PR",
+  );
+  requireProof(
+    validated.version === 1 &&
+      validated.status === "validated" &&
+      sha.test(validated.baseSha) &&
+      validated.repository === policy.repository,
+    "Wrong update handoff",
+  );
+  const held = validated.held.map(({ issueKey, reasons }) => ({ issueKey, reasons }));
+  const updates: Edit[] = [];
+  for (const group of validated.groups)
+    for (const edit of group.updates) {
+      const { ecosystem, path, owner, releasePath, issueKey, lockedVersion, targetVersion } = edit;
+      const matches = approved.components.filter(
+        (row) =>
+          row.path === path && row.type === ecosystem && (ecosystem !== "docker" || row.source === edit.package),
+      );
+      const manifest = matches[0]?.manifest;
+      const requiresReview =
+        manifest &&
+        approved.components.some(
+          (row) =>
+            (row.type === "unresolved" && (row.path === manifest || row.manifest === manifest)) ||
+            (row.type === "composer-patch" && row.manifest === manifest && row.source === edit.package),
+        );
+      const minor = lockedVersion.split(".")[1] !== targetVersion.split(".")[1];
+      const exception = Object.hasOwn(policy.exceptions, edit.package)
+        ? policy.exceptions[edit.package]
+        : undefined;
+      let allowed =
+        !requiresReview &&
+        matches.length === 1 &&
+        matches[0].owner === owner &&
+        owner === policy.owner &&
+        group.owner === owner &&
+        releasePath === policy.releasePath &&
+        group.releasePath === releasePath &&
+        edit.state === "pending" &&
+        edit.risk === "compatible" &&
+        !edit.exclusions.length &&
+        exception !== "manual" &&
+        (minor ? policy.automaticUpdates.minor && exception !== "patch-only" : policy.automaticUpdates.patch) &&
+        path.split("/").every((p) => /^[a-zA-Z0-9_.@-]+$/.test(p) && p !== ".." && p !== "." && p !== ".git");
+      if (ecosystem === "docker") {
+        const pins = (policy.images ?? []).filter(
+          (pin) => pin.package === edit.package && pin.version === targetVersion,
+        );
+        allowed &&=
+          imageName.test(edit.package) &&
+          /(^|\/)(docker-)?compose\.ya?ml$/.test(path) &&
+          pins.length === 1 &&
+          digest.test(pins[0].digest) &&
+          approved.components.filter((row) => row.type === "docker" && row.source === edit.package).length === 1 &&
+          ["image-pins", "maintenance-contracts"].every((check) => policy.requiredChecks.includes(check));
+        if (allowed) updates.push({ ...edit, digest: pins[0].digest });
+      } else {
+        allowed &&=
+          packageName.test(edit.package) &&
+          ((ecosystem === "npm" && /(^|\/)package-lock\.json$/.test(path)) ||
+            (ecosystem === "composer" && /(^|\/)composer\.lock$/.test(path)));
+        if (allowed) updates.push(edit);
+      }
+      if (!allowed) held.push({ issueKey, reasons: ["manual-policy-or-unknown-scope"] });
+    }
+  return {
+    policy,
+    baseSha: validated.baseSha,
+    coverageSha256: validated.coverageSha256,
+    handoffSha256,
+    updates,
+    held,
+  };
+}
+
+// Accept only the requested entries. Package managers may change package metadata,
+// but must not move, add or delete any transitive or unreviewed dependency.
+export function validateLock(ecosystem: string, before: any, after: any, updates: Edit[]) {
+  const expected = structuredClone(before);
+  for (const edit of updates) {
+    const lookup = (lock: any) => {
+      if (ecosystem === "npm") return lock.packages["node_modules/" + edit.package];
+      const matches = [...lock.packages, ...(lock["packages-dev"] ?? [])].filter(
+        (row) => row.name === edit.package,
+      );
+      requireProof(matches.length === 1, "Missing or ambiguous Composer pin");
+      return matches[0];
+    };
+    const old = lookup(expected),
+      next = lookup(after);
+    requireProof(
+      old?.version === edit.lockedVersion &&
+        next?.version === edit.targetVersion &&
+        !next.link &&
+        !next.hasInstallScript &&
+        old.name === next.name,
+      "Unexpected lock entry or install script",
+    );
+    for (const [from, to] of [
+      [old.resolved, next.resolved],
+      [old.dist?.url, next.dist?.url],
+      [old.source?.url, next.source?.url],
+    ]) {
+      if (from === to) continue;
+      requireProof(
+        from &&
+          to &&
+          new URL(to).protocol === "https:" &&
+          new URL(from).origin === new URL(to).origin &&
+          !new URL(to).username &&
+          !new URL(to).password,
+        "Unreviewed package source change",
+      );
+    }
+    for (const key of Object.keys(old)) delete old[key];
+    Object.assign(old, next);
+  }
+  requireProof(isDeepStrictEqual(expected, after), "Unexpected lock changes");
+}
+
+export function inspectIndex(raw: Buffer, expected: string) {
+  requireProof("sha256:" + hash(raw) === expected, "Registry digest changed");
+  const { manifests } = JSON.parse(raw.toString());
+  for (const architecture of ["amd64", "arm64"]) {
+    requireProof(
+      manifests?.some(
+        (m: any) =>
+          m.platform?.os === "linux" && m.platform.architecture === architecture && digest.test(m.digest),
+      ),
+      "Missing Linux image for " + architecture,
+    );
+  }
+}
+export function replacePin(
+  text: string,
+  edit: Pick<Edit, "package" | "lockedVersion" | "targetVersion" | "digest">,
+) {
+  const lines = text.split("\n");
+  const prefix = "image: " + edit.package + ":" + edit.lockedVersion + "@";
+  const matches = lines.flatMap((line, i) =>
+    line.trim().startsWith(prefix) && digest.test(line.trim().slice(prefix.length)) ? [i] : [],
+  );
+  requireProof(matches.length === 1 && digest.test(edit.digest ?? ""), "Ambiguous or stale image declaration");
+  const i = matches[0];
+  lines[i] = lines[i].replace(
+    lines[i].trim(),
+    "image: " + edit.package + ":" + edit.targetVersion + "@" + edit.digest,
+  );
+  return lines.join("\n");
+}

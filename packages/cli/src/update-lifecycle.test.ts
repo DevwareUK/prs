@@ -1,0 +1,245 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { validateUpdateHandoff } from "./update-handoff";
+import { planUpdates, inspectIndex, replacePin, validateLock, hash } from "./update-lifecycle-plan";
+import { executeLifecycle } from "./update-lifecycle-run";
+
+const handoff = readFileSync("docs/examples/update-handoff.json");
+const coverage = readFileSync("docs/examples/update-coverage.json");
+const { repository, baseSha, updates } = JSON.parse(handoff.toString());
+const policy = {
+  version: 1,
+  repository,
+  enabled: true,
+  autoMerge: true,
+  branch: "maintenance/daily",
+  owner: "web",
+  releasePath: "site",
+  requiredChecks: ["security", "remote-verification"],
+  checkApp: "independent-ci",
+  reviewers: ["alice"],
+  maxAgeSeconds: 86400,
+  automaticUpdates: { patch: true, minor: true, major: false },
+  exceptions: {},
+};
+const inventory = {
+  version: 1,
+  components: updates.map((u: any) => ({ type: u.ecosystem, path: u.path, owner: u.owner })),
+};
+const now = "2026-11-27T12:10:00Z";
+const head = "a".repeat(40),
+  tree = "b".repeat(40),
+  landed = "c".repeat(40);
+const branch = policy.branch + "-" + baseSha.slice(0, 12);
+let state: string;
+beforeEach(() => {
+  vi.useFakeTimers().setSystemTime(new Date(now));
+  state = mkdtempSync(join(tmpdir(), "prs-update-state-"));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(state, { recursive: true, force: true });
+});
+
+function plan() {
+  const validated = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
+  return planUpdates(policy, inventory, inventory, validated, hash(handoff));
+}
+function fixture() {
+  const candidate = { repository, baseSha, head, tree, branch, number: 13, author: "robot" };
+  const live = {
+    ...candidate,
+    closed: false,
+    strict: true,
+    unresolved: false,
+    mergeable: true,
+    tip: baseSha,
+    checks: policy.requiredChecks.map((name) => ({
+      name,
+      head_sha: head,
+      app: { slug: policy.checkApp },
+      status: "completed",
+      conclusion: "success",
+      completed_at: now,
+    })),
+    reviews: [{ user: { login: "alice" }, state: "APPROVED", commit_id: head, submitted_at: now }],
+  };
+  let published = false,
+    opened = false,
+    merged = false;
+  const provider = {
+    confirm: vi.fn(),
+    issues: vi.fn(() => [11, 12]),
+    build: vi.fn(() => ({ head, tree })),
+    branchHead: () => (published ? head : null),
+    push: vi.fn(() => {
+      published = true;
+    }),
+    pulls: () => (opened ? [candidate] : []),
+    open: vi.fn(() => {
+      opened = true;
+    }),
+    pull: () => candidate,
+    requestReview: vi.fn(),
+    requestVerification: vi.fn(),
+    live: vi.fn(() => live),
+    merge: vi.fn(() => {
+      merged = true;
+    }),
+    landed: vi.fn(() => (merged ? { sha: landed, tree, baseSha, head } : null)),
+  };
+  const run = (mode: "prepare" | "verify" | "merge") => executeLifecycle(mode, plan(), state, provider);
+  return { provider, run, live };
+}
+
+it("prepares a single PR, requests independent review and verifies one normal merge with a non-DSM provider", () => {
+  const { run, provider } = fixture();
+  expect(plan().updates).toHaveLength(2);
+  for (let i = 0; i < 2; ++i) {
+    expect(run("prepare")).toMatchObject({ status: "prepared", number: 13 });
+    expect(run("verify")).toMatchObject({ status: "requested", head });
+  }
+  for (let i = 0; i < 2; ++i)
+    expect(run("merge")).toMatchObject({ status: "merged", sha: landed, deployed: false });
+  for (const call of [
+    provider.push,
+    provider.open,
+    provider.requestReview,
+    provider.requestVerification,
+    provider.merge,
+  ])
+    expect(call).toHaveBeenCalledOnce();
+});
+it("recovers lost creation and merge responses without repeating remote writes", () => {
+  const { run, provider } = fixture();
+  for (const call of [provider.push, provider.open, provider.merge]) {
+    const original = call.getMockImplementation()!;
+    call.mockImplementationOnce(() => {
+      original();
+      throw Error("lost response");
+    });
+  }
+  expect(() => run("prepare")).toThrow("lost response");
+  expect(() => run("prepare")).toThrow("lost response");
+  run("prepare");
+  run("verify");
+  expect(() => run("merge")).toThrow("lost response");
+  expect(run("merge")).toMatchObject({ sha: landed });
+  for (const call of [provider.push, provider.open, provider.merge]) expect(call).toHaveBeenCalledOnce();
+});
+it.each([
+  "self-approval",
+  "stale",
+  "head",
+  "tip",
+  "tree",
+  "check",
+  "app",
+  "unresolved",
+  "dismissed",
+  "conflict",
+  "changes",
+])("holds %s before merge", (reason) => {
+  const { run, provider, live } = fixture();
+  run("prepare");
+  run("verify");
+  if (reason === "self-approval") live.reviews[0].user.login = "robot";
+  if (reason === "stale") live.checks[0].completed_at = "2020-12-01";
+  if (reason === "head" || reason === "tree" || reason === "tip") live[reason] = landed;
+  if (reason === "check") live.checks.pop();
+  if (reason === "app") live.checks[0].app.slug = "fake";
+  if (reason === "unresolved") live.unresolved = true;
+  if (reason === "dismissed") live.reviews[0].state = "DISMISSED";
+  if (reason === "conflict") live.mergeable = false;
+  if (reason === "changes")
+    live.reviews.push({ ...live.reviews[0], user: { login: "bob" }, state: "CHANGES_REQUESTED" });
+  expect(() => run("merge")).toThrow();
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+it("rechecks eligibility after the merge intent and verifies both parents and landed tree", () => {
+  const { run, provider, live } = fixture();
+  run("prepare");
+  run("verify");
+  provider.live.mockReturnValueOnce(live).mockReturnValueOnce({ ...live, tip: landed });
+  expect(() => run("merge")).toThrow();
+  expect(provider.merge).not.toHaveBeenCalled();
+  provider.landed.mockReturnValue({ sha: landed, tree: head, baseSha, head });
+  expect(() => run("merge")).toThrow();
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+it("holds stale audit runs and inventory drift even if the local policy would approve", () => {
+  const evidence = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
+  expect(() => planUpdates(policy, inventory, { ...inventory, components: [] }, evidence, hash(handoff))).toThrow(
+    /inventory/i,
+  );
+  expect(() => planUpdates({ ...policy, version: 2 }, inventory, inventory, evidence, hash(handoff))).toThrow();
+  expect(
+    planUpdates(
+      { ...policy, exceptions: { "example-dependency": "manual" } },
+      inventory,
+      inventory,
+      evidence,
+      hash(handoff),
+    ).updates,
+  ).toHaveLength(1);
+  vi.advanceTimersByTime(86400000);
+  expect(() => plan()).toThrow(/stale/i);
+});
+it("rejects additional lock mutations, including nested npm dependency drift", () => {
+  const before = {
+    packages: { "node_modules/example-dependency": { version: "1.0.0" }, extra: { version: "3.0.0" } },
+  };
+  const after = structuredClone(before);
+  after.packages["node_modules/example-dependency"].version = "1.0.1";
+  validateLock("npm", before, after, [updates[1]]);
+  after.packages.extra.version = "3.0.1";
+  expect(() => validateLock("npm", before, after, [updates[1]])).toThrow();
+});
+it("restricts stateless image edits to one reviewed declaration and a digest covering both Linux architectures", () => {
+  const digest = "sha256:" + "d".repeat(64);
+  const index = Buffer.from(
+    JSON.stringify({
+      manifests: ["amd64", "arm64"].map((architecture) => ({ digest, platform: { os: "linux", architecture } })),
+    }),
+  );
+  const image = {
+    package: "prom/node-exporter",
+    lockedVersion: "v1.0.1",
+    targetVersion: "v1.0.2",
+    digest: "sha256:" + hash(index),
+  };
+  const line = "    image: prom/node-exporter:v1.0.1@" + digest + "\n";
+  inspectIndex(index, image.digest);
+  expect(() => inspectIndex(index, digest)).toThrow();
+  expect(replacePin(line, image)).toBe("    image: prom/node-exporter:v1.0.2@" + image.digest + "\n");
+  expect(() => replacePin(line + line, image)).toThrow();
+  expect(() => replacePin(line.replace("1.0.1", "1.0.0"), image)).toThrow();
+});
+
+it("holds packages with ambiguous locks or a tracked Composer patch without blocking unrelated pins", () => {
+  const validated = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
+  const components = [
+    { type: "composer", path: "composer.lock", manifest: "composer.json", owner: "web" },
+    { type: "npm", path: "assets/package-lock.json", manifest: "assets/package.json", owner: "web" },
+  ];
+  for (const [conflict, remaining] of [
+    [{ type: "unresolved", path: "assets/package.json", source: "ambiguous-lock", owner: "web" }, "composer"],
+    [
+      {
+        type: "composer-patch",
+        path: "fix.patch",
+        manifest: "composer.json",
+        source: "drupal/graphql_core_schema",
+        owner: "web",
+      },
+      "npm",
+    ],
+  ] as const) {
+    const snapshot = { version: 1, components: [...components, conflict] };
+    const result = planUpdates(policy, snapshot, snapshot, validated, hash(handoff));
+    expect(result.updates.map((u) => u.ecosystem)).toEqual([remaining]);
+    expect(result.held).toHaveLength(1);
+  }
+});
