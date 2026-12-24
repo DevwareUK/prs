@@ -23,6 +23,9 @@ const REQUIRED_OPERATIONS = [
   "prs audit publish",
   "prs audit validate-coverage",
   "prs audit validate-handoff",
+  "prs audit inventory",
+  "prs audit evidence",
+  "prs audit update",
   "prs tool token-usage render",
   "prs tool token-usage capture",
 ];
@@ -194,6 +197,10 @@ export function validateAgentSkillParity(options: {
     const handoff = installedContent.get("prs-update-audit")
       ?.split(/^## Update handoff\r?$/m)[1]?.split(/^## /m)[0] ?? "";
     if (![
+      /prs audit inventory --base-sha/,
+      /prs audit evidence --draft-file/,
+      /prs audit update --file/,
+      /Stop at merge/,
       /prs audit validate-handoff[^`]+ --json` before any remote write/,
       /A bare audit grants no write access/,
       /Only a separately authorized updater may consume validated groups/,

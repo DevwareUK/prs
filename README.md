@@ -68,7 +68,16 @@ In a PRS-configured checkout, invoke the `prs-update-audit` skill in Codex, Clau
 
 Invoke the skill as `prs-update-audit --jdi` to authorize publication of the verified backlog for the selected project. A host schedule can run it daily when you explicitly authorize the same invocation for a named project and bind the schedule to that checkout. An identical rerun compares live issues, comments and labels and skips matching writes. The audit keeps evidence and retry receipts under `.prs/runs` and reports gaps alongside its results.
 
-After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh your host with `prs skills install codex` (or `claude-code` or `copilot`). Run `prs skills validate --json` before enabling a consumer. Local `prs audit validate-handoff` checks the [daily update handoff](docs/cli-reference.md#update-handoff) against its coverage file and independently supplied repository and base SHA. A separate updater can prepare the validated groups under its own authorization. Neither validation nor JDI enables merges, deployment or schedules.
+After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh your host with `prs skills install codex` (or `claude-code` or `copilot`). Run `prs skills validate --json` before enabling a consumer. Local `prs audit validate-handoff` checks the [daily update handoff](docs/cli-reference.md#update-handoff) against its coverage file and independently supplied repository and base SHA. PRS handles the [daily update lifecycle](docs/cli-reference.md#daily-update-lifecycle) through verified merge. Separate authorisations control publication, coding, verification requests and merging. No PRS command in this workflow schedules or dispatches a deployment.
+
+| Record | Maintainer | Purpose |
+| --- | --- | --- |
+| `.prs/inventory.lock.json` | PRS, reviewed in Git | Where dependency declarations and pins live |
+| `.prs/update-policy.json` | Repository maintainers | Which changes, checks and reviewers are permitted |
+| `.prs/runs/<run>/` | Audit host | Raw, private evidence for the exact revision |
+| Managed issue evidence | PRS | Human-readable findings and sanitised coverage and proposal extracts alongside the specification and plan |
+
+The example JSON files in `docs/examples/` are synthetic test data. Each audit collects fresh evidence. The same PRS workflow can use an independent verification provider without installing DSM.
 
 ## Workflow
 
@@ -145,6 +154,9 @@ prs tool pr ready <pr-number> [--unattended|--auto|--jdi] --json
 
 prs audit validate-coverage --file <path> --json
 prs audit validate-handoff --file <path> --coverage <path> --repository <owner/repo> --base-sha <sha> --json
+prs audit inventory --base-sha <sha> [--write] --json
+prs audit evidence (--issue <number>|--draft-file <path>) --file <handoff> --coverage <path> --base-sha <sha> [--publish] --json
+prs audit update --file <handoff> --coverage <path> [--state-dir <private-directory>] [--prepare|--verify|--merge] --json
 prs audit publish (--issue <number>|--pr <number>) --file <path> --section <name>
                   [--local-run <path>] [--media-manifest <path>]
 prs tool token-usage render --file <path> --output <path> --json
