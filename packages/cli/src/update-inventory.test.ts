@@ -208,3 +208,46 @@ it("flags unsupported JavaScript containing a digest without copying its text in
   });
   expect(JSON.stringify(report)).not.toContain("private/worker");
 });
+
+it("discovers literal image assignments in workflow and composite run steps without indexing examples", () => {
+  const pin = "registry.test:5000/team/backup:stable@sha256:" + "a".repeat(64);
+  const other = "example/ignored@sha256:" + "b".repeat(64);
+  const action = ".github/actions/release/action.yml";
+  const workflow = ".github/workflows/maintenance.yaml";
+  const steps = [
+    "      - uses: actions/checkout@v4",
+    "      - shell: bash",
+    "        run: |",
+    "          declare -A refs=(",
+    `            [backup]="${pin}"`,
+    `            [historical]="${pin}" # duplicate`,
+    `            [dynamic]="$REGISTRY/${other}"`,
+    "          )",
+    `          # ignored=${other}`,
+    `          echo "backup=${other}"`,
+    `          export invalid="https://user:secret@${other}"`,
+    `          other=${other}0`,
+    "        env:",
+    "          DETAILS: |",
+    `            ignored=${other}`,
+  ].join("\n");
+  add(action, `description: |\n  run: |\n    ignored=${other}\nruns:\n    using: composite\n    steps:\n${steps}`);
+  add(workflow, `jobs:\n  release:\n    steps:\n${steps}\n      - run: worker=${pin}\n`);
+  const first = discoverInventory(dir, commit());
+  for (const path of [action, workflow]) {
+    expect(first.components.filter((row) => row.path === path)).toEqual([
+      { type: "action", owner: "web", path, source: "actions/checkout" },
+      { type: "docker", owner: "web", path, source: "registry.test:5000/team/backup" },
+    ]);
+  }
+  add(workflow, `jobs:\n  release:\n    steps:\n      - uses: actions/checkout@v5\n      - run: worker=${pin.replace("stable", "next")}\n`);
+  expect(discoverInventory(dir, commit())).toEqual(first);
+});
+
+it("holds malformed Actions YAML with pins for review without copying the literal", () => {
+  const path = ".github/workflows/broken.yml";
+  add(path, "jobs: [\n  - run: worker=example/private@sha256:" + "f".repeat(64));
+  const report = inventoryReport(dir, commit());
+  expect(report.review).toContainEqual({ type: "unresolved", owner: "web", path, source: "actions-syntax" });
+  expect(JSON.stringify(report)).not.toContain("example/private");
+});
