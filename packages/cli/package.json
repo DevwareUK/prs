@@ -13,6 +13,7 @@
   "dependencies": {
     "@prs/contracts": "workspace:*",
     "@prs/core": "workspace:*",
+    "acorn": "8.16.0",
     "dotenv": "^17.2.3"
   },
   "devDependencies": {

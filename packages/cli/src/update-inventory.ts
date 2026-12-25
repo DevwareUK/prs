@@ -1,3 +1,4 @@
+import { parse } from "acorn";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -47,6 +48,36 @@ function tree(cwd: string, sha: string) {
   }
   return { files, read };
 }
+
+// Inspect declarations in the selected Git tree without executing scripts or expanding variables.
+function* scriptLiterals(path: string, text: string) {
+  if (!/@sha256:[a-f0-9]{64}/.test(text)) return;
+  if (/\.(?:ba)?sh$/.test(path)) {
+    for (const line of text.split(/\r?\n/)) {
+      const match = line.trim().match(
+        /^(?:(?:(?:export|readonly|local)\s+)?\w+=|image:\s+)(['"]?)([^\s'"]+)\1;?(?:\s+#.*)?$/,
+      );
+      if (match) yield match[2];
+    }
+    return;
+  }
+  const program = parse(text, {
+    ecmaVersion: "latest",
+    sourceType: path.endsWith(".cjs") ? "commonjs" : "module",
+  });
+  for (const statement of program.body) {
+    const node = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+    if (node?.type !== "VariableDeclaration") continue;
+    for (const { init } of node.declarations) {
+      if (init?.type === "Literal" && typeof init.value === "string") yield init.value;
+      if (init?.type === "TemplateLiteral" && !init.expressions.length) yield init.quasis[0].value.raw;
+    }
+  }
+}
+
+// Retain registry ports, dropping tags and digests just as for Compose and Dockerfile entries.
+const scriptImagePin =
+  /^([a-z0-9][a-z0-9._-]*(?::\d+(?=\/))?(?:\/[a-z0-9][a-z0-9._-]*)*)(?::\w[\w.-]{0,127})?@sha256:[a-f0-9]{64}$/;
 
 function scan({ files, read }: ReturnType<typeof tree>) {
   const owner = files.has(policyPath) ? JSON.parse(read(policyPath)).owner : "web";
@@ -178,6 +209,21 @@ function scan({ files, read }: ReturnType<typeof tree>) {
         const source = (fallback ?? image).replace(/@sha256:[0-9a-f]+$/, "").replace(/:[^/]*$/, "");
         if (/^[a-z0-9._-]+(?::\d+)?(?:\/[a-z0-9._-]+)*$/i.test(source)) add("docker", source);
         else add("unresolved", image.match(/\$\{?(\w+)/)?.[1] ?? "image");
+      }
+    } else if (
+      regular &&
+      /^scripts\/.*\.(?:(?:ba)?sh|[cm]?js)$/.test(path) &&
+      !/\/(?:__tests__|tests?|fixtures?|vendor|node_modules|dist|build|generated)\/|\.(?:test|spec)\./.test(path)
+    ) {
+      const text = read(path);
+      try {
+        for (const literal of scriptLiterals(path, text)) {
+          const source = scriptImagePin.exec(literal)?.[1];
+          if (source) add("docker", source);
+        }
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        add("unresolved", "script-syntax");
       }
     }
   }
