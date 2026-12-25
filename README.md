@@ -77,6 +77,8 @@ After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh you
 | `.prs/runs/<run>/` | Audit host | Raw, private evidence for the exact revision |
 | Managed issue evidence | PRS | Human-readable findings and sanitised coverage and proposal extracts alongside the specification and plan |
 
+`prs audit inventory` also looks under `scripts/` for literal SHA-256 image pins in shell assignments, embedded `image:` lines and top-level JavaScript variable declarations. It reads the selected commit without running scripts. A file gets one entry per image repository, even when it retains multiple historical digests. Tag and digest changes alone leave the lock unchanged. Check the source for the active version. Computed references need separate review.
+
 The example JSON files in `docs/examples/` are synthetic test data. Each audit collects fresh evidence. The same PRS workflow can use an independent verification provider without installing DSM.
 
 ## Workflow

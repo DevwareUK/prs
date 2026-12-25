@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -151,4 +151,60 @@ it("tracks local patch ownership and the patch lock without publishing remote UR
   expect(discoverInventory(dir, commit())).toEqual(first);
   git("rm", patch);
   expect(inventoryReport(dir, commit()).review).toContainEqual(expect.objectContaining({ source: "drupal/gin" }));
+});
+
+it("indexes literal script image locations once per repository and path at the selected commit", () => {
+  const ref = "registry.example:5000/team/backup:prod@sha256:" + "a".repeat(64);
+  const script = "scripts/ops/restore.mjs";
+  const shell = "scripts/preflight.sh";
+  add(".prs/update-policy.json", '{"owner":"ops"}');
+  add(script, `export const workerImage='${ref}';\nconst historical = "${ref.replace("prod", "old")}";`);
+  add(shell, `backup_image="${ref}"\n    image: mariadb:10.11@sha256:${"b".repeat(64)}\n`);
+  const sha = commit();
+  add(script, "throw Error('never run');");
+  const first = discoverInventory(dir, sha);
+  expect(first.components.filter((row) => row.path.startsWith("scripts/"))).toEqual([
+    { type: "docker", owner: "ops", path: script, source: "registry.example:5000/team/backup" },
+    { type: "docker", owner: "ops", path: shell, source: "mariadb" },
+    { type: "docker", owner: "ops", path: shell, source: "registry.example:5000/team/backup" },
+  ]);
+  add(script, `const workerImage = "registry.example:5000/team/backup@sha256:${"c".repeat(64)}";`);
+  expect(discoverInventory(dir, commit())).toEqual(first);
+});
+
+it("ignores comments, unsafe values, partial references and non-operational scripts", () => {
+  const pin = "example/worker@sha256:" + "a".repeat(64);
+  const assignment = `const workerImage = "${pin}";`;
+  add("scripts/deploy.js", [
+    "// " + assignment,
+    "/*", assignment, "*/",
+    "start(); /*", assignment, "*/",
+    "const docs = `", assignment, "`;",
+    `console.log('${pin}');`,
+    `const prose = 'example ${pin}';`, `const url = "https://user:secret@${pin}";`,
+    `const bad = "user:secret@${pin}";`, `const dynamic = prefix + "${pin}";`,
+    `const other = "${pin}" + suffix;`, `const short = "${pin.slice(0, -1)}";`,
+  ].join("\n"));
+  add("scripts/run.sh", `# image: ${pin}\nimage: ${pin}0\nimage="${pin}$suffix"\nimage=$REGISTRY/${pin}`);
+  for (const path of ["examples/demo.js", "scripts/run.test.js", "scripts/fixtures/example.js", "scripts/vendor/demo.js"]) {
+    add(path, assignment);
+  }
+  symlinkSync("../examples/demo.js", join(dir, "scripts/link.js"));
+  expect(discoverInventory(dir, commit()).components.filter((row) => row.path.startsWith("scripts/"))).toEqual([]);
+});
+
+it("preserves Dockerfile scanning for script-like filenames", () => {
+  add("scripts/Dockerfile.js", "FROM node:24");
+  expect(discoverInventory(dir, commit()).components).toContainEqual({
+    type: "docker", owner: "web", path: "scripts/Dockerfile.js", source: "node",
+  });
+});
+
+it("flags unsupported JavaScript containing a digest without copying its text into the lock", () => {
+  add("scripts/broken.cjs", 'const broken = "private/worker@sha256:' + "f".repeat(64));
+  const report = inventoryReport(dir, commit());
+  expect(report.review).toContainEqual({
+    type: "unresolved", owner: "web", path: "scripts/broken.cjs", source: "script-syntax",
+  });
+  expect(JSON.stringify(report)).not.toContain("private/worker");
 });
