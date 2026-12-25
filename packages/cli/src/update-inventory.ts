@@ -1,4 +1,5 @@
 import { parse } from "acorn";
+import { isMap, isSeq, parseDocument } from "yaml";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -49,16 +50,46 @@ function tree(cwd: string, sha: string) {
   return { files, read };
 }
 
+const actionsPath = /^\.github\/(?:workflows\/.*|actions\/.*\/action)\.ya?ml$/;
+
+// Walk the YAML nodes directly, without expanding aliases or treating descriptions as scripts.
+function* actionRuns(text: string) {
+  const document = parseDocument(text, { schema: "failsafe" });
+  if (document.errors.length) throw new SyntaxError("Invalid Actions YAML");
+  const jobs = document.get("jobs");
+  const runs = document.get("runs");
+  const groups = isMap(jobs) ? jobs.items.map((item) => item.value) : [];
+  if (isMap(runs) && runs.get("using") === "composite") groups.push(runs);
+  for (const group of groups) {
+    if (!isMap(group)) continue;
+    const steps = group.get("steps");
+    if (!isSeq(steps)) continue;
+    for (const step of steps.items) {
+      if (!isMap(step)) continue;
+      const run = step.get("run");
+      if (typeof run === "string") yield run;
+    }
+  }
+}
+
+function* shellLiterals(text: string, includeCompose = false) {
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.trim().match(
+      /^(?:(?:export|readonly|local)\s+)?(?:\w+|\[[\w.-]+\])=(['"]?)([^\s'"]+)\1;?(?:\s+#.*)?$/,
+    );
+    if (match) yield match[2];
+    else if (includeCompose) {
+      const image = line.trim().match(/^image:\s+(['"]?)([^\s'"]+)\1;?(?:\s+#.*)?$/);
+      if (image) yield image[2];
+    }
+  }
+}
+
 // Inspect declarations in the selected Git tree without executing scripts or expanding variables.
 function* scriptLiterals(path: string, text: string) {
   if (!/@sha256:[a-f0-9]{64}/.test(text)) return;
   if (/\.(?:ba)?sh$/.test(path)) {
-    for (const line of text.split(/\r?\n/)) {
-      const match = line.trim().match(
-        /^(?:(?:(?:export|readonly|local)\s+)?\w+=|image:\s+)(['"]?)([^\s'"]+)\1;?(?:\s+#.*)?$/,
-      );
-      if (match) yield match[2];
-    }
+    yield* shellLiterals(text, true);
     return;
   }
   const program = parse(text, {
@@ -168,7 +199,7 @@ function scan({ files, read }: ReturnType<typeof tree>) {
       /(?:^|\/)[\w.-]*image\.txt$/.test(path) ||
       (/^(?:Dockerfile(?:\..+)?|.+\.Dockerfile|(?:docker-)?compose(?:[.-].+)?\.ya?ml)$/i.test(name) &&
         !name.endsWith(".dockerignore")) ||
-      /^\.github\/(?:workflows\/.*|actions\/.*\/action)\.ya?ml$/.test(path)
+      actionsPath.test(path)
     ) {
       if (!regular) {
         add("unresolved", "nonregular");
@@ -176,7 +207,21 @@ function scan({ files, read }: ReturnType<typeof tree>) {
       }
       const stages = new Set<string>();
       const imageFile = name.endsWith("image.txt");
-      const lines = read(path).split(/\r?\n/);
+      const text = read(path);
+      if (actionsPath.test(path) && /@sha256:[a-f0-9]{64}/.test(text)) {
+        try {
+          for (const run of actionRuns(text)) {
+            for (const literal of shellLiterals(run)) {
+              const source = scriptImagePin.exec(literal)?.[1];
+              if (source) add("docker", source);
+            }
+          }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          add("unresolved", "actions-syntax");
+        }
+      }
+      const lines = text.split(/\r?\n/);
       for (const line of lines) {
         const selector = line.match(/^\s*((?:node|python|go|ruby|php|java|dotnet|pnpm)-version(?:-file)?):/);
         if (selector) add("selector", selector[1]);
