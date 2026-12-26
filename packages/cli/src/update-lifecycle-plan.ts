@@ -25,6 +25,8 @@ export type Policy = {
   reviewers: string[];
   maxAgeSeconds: number;
   checkApp: string;
+  verificationWorker?: string;
+  verificationPolicy?: string;
   automaticUpdates: { patch: boolean; minor: boolean; major: boolean };
   exceptions: Record<string, string>;
   images?: Image[];
@@ -36,6 +38,18 @@ type Inventory = {
 type Validated = ReturnType<typeof validateUpdateHandoff>;
 export type Edit = UpdateProposal & { digest?: string };
 export type Plan = ReturnType<typeof planUpdates>;
+
+export function verificationPins(policy: Policy) {
+  const { verificationWorker: worker, verificationPolicy: profile } = policy;
+  requireProof(
+    typeof worker === "string" &&
+      /^[a-z0-9][a-z0-9./_:-]*@sha256:[a-f0-9]{64}$/.test(worker) &&
+      typeof profile === "string" &&
+      /^[a-f0-9]{64}$/.test(profile),
+    "Automatic merging requires trusted verification pins in the base policy",
+  );
+  return { worker, policy: profile };
+}
 
 export function validatePolicy(policy: Policy) {
   const p = policy;
@@ -68,6 +82,7 @@ export function validatePolicy(policy: Policy) {
       (p.images === undefined || Array.isArray(p.images)),
     "Unsupported or incomplete update policy",
   );
+  if (p.enabled && p.autoMerge) verificationPins(p);
 }
 
 export function planUpdates(

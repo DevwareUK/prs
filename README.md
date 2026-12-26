@@ -73,11 +73,13 @@ After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh you
 | Record | Maintainer | Purpose |
 | --- | --- | --- |
 | `.prs/inventory.lock.json` | PRS, reviewed in Git | Where dependency declarations and pins live |
-| `.prs/update-policy.json` | Repository maintainers | Which changes, checks and reviewers are permitted |
+| `.prs/update-policy.json` | Repository maintainers | Which changes, checks, verification pins and reviewers are permitted |
 | `.prs/runs/<run>/` | Audit host | Raw, private evidence for the exact revision |
 | Managed issue evidence | PRS | Human-readable findings and sanitised coverage and proposal extracts alongside the specification and plan |
 
 `prs audit inventory` also looks under `scripts/` for literal SHA-256 image pins in shell assignments, embedded `image:` lines and top-level JavaScript variable declarations. In GitHub workflows and composite actions it checks literal shell assignments, including Bash array entries, inside step `run` blocks. Invalid Actions YAML containing a full digest is flagged for review. It reads the selected commit without running scripts. A file gets one entry per image repository, even when it retains multiple historical digests. Tag and digest changes alone leave the lock unchanged. Check the source for the active version. Computed references need separate review.
+
+Before enabling automatic merges, pin the trusted worker image and verification policy in the reviewed base commit. The [verification provider contract](docs/cli-reference.md#verification-provider-contract) requires one attempt ID across all required checks and both merge eligibility reads. Disabled policies and preparation-only projects can omit these pins.
 
 The example JSON files in `docs/examples/` are synthetic test data. Each audit collects fresh evidence. The same PRS workflow can use an independent verification provider without installing DSM.
 

@@ -111,6 +111,8 @@ Set project rules in `.prs/update-policy.json`. Start with writes disabled. This
   "version": 1, "repository": "example/commerce", "owner": "web", "releasePath": "site",
   "enabled": false, "autoMerge": false, "branch": "maintenance/daily",
   "checkApp": "example-verifier", "requiredChecks": ["security", "remote-verification"],
+  "verificationWorker": "example/worker@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "verificationPolicy": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "reviewers": [], "maxAgeSeconds": 86400,
   "automaticUpdates": {"patch": true, "minor": true, "major": false},
   "exceptions": {"drupal/core-recommended": "patch-only", "drupal/commerce_stripe": "manual"}
@@ -127,11 +129,33 @@ The default is a local preview. For a separately authorised write, add `--state-
 | --- | --- |
 | `--prepare` | Reconcile project issues and open work. Generate compatible lock changes in a disposable checkout and open one PR. Unsupported changes remain held. |
 | `--verify` | Request independent review and send a `prs-update-verification` repository dispatch. The provider receives version, repository, PR number, base SHA, head SHA, tree and named checks. It can use any trusted implementation that reports those checks through the configured GitHub App. |
-| `--merge` | With `autoMerge` enabled, require fresh evidence, strict protection, independent approval and named checks on the exact head. Confirm the merged commit, its parents and tree on main. |
+| `--merge` | With `autoMerge` enabled, require fresh evidence, strict protection, independent approval and named checks from one [verified attempt](#verification-provider-contract) on the exact head. Confirm the merged commit, its parents and tree on main. |
 
 Same-line Composer and npm edits must preserve declarations and unrelated locked entries. Optional Docker image rules in `images` require an explicitly approved package, version and digest, a single matching Compose source and platform verification. Keep stateful changes and protocol transitions under manual review. Install the tools for the allowed ecosystems on the trusted runner. The updater does not implement its own reviewer or assume that a verification request succeeded.
 
 If a write is ambiguous, retain private records and reconcile that attempt before another action. Stop on unavailable checks, a changed base or head, stale evidence or conflicting work. A merge receipt is evidence of code delivery only. No infrastructure credential, release callback or deployment command is required.
+
+### Verification provider contract
+
+When both `enabled` and `autoMerge` are true, PRS requires two pins in the audited base commit’s `.prs/update-policy.json`. Use the trusted verifier’s immutable worker image reference in `verificationWorker` and the lowercase SHA-256 digest of its approved verification configuration in `verificationPolicy`. Replace the example values above. Obtain both from the approved verifier setup independently of the candidate and its check output. Existing automatic merge configurations without both pins fail validation. Preview with writes disabled and preparation without auto-merge still work without pins.
+
+For each attempt the configured GitHub App must put the same `external_id` on every required check. Compute it with the following JavaScript, preserving object key order, compact UTF-8 JSON and sorted check names. The base, head and tree are full Git commit, commit and tree IDs respectively.
+
+```js
+import { createHash, randomUUID } from "node:crypto";
+
+const inputs = JSON.stringify({
+  baseSha, head, tree,
+  worker: policy.verificationWorker,
+  policy: policy.verificationPolicy,
+  repository: policy.repository,
+  issuer: policy.checkApp,
+  checks: [...policy.requiredChecks].sort(),
+});
+const external_id = createHash("sha256").update(inputs).digest("hex") + ":" + randomUUID();
+```
+
+Generate the UUID once per attempt. If reporting a `details_url`, use one shared run link for all required checks. PRS recomputes the digest locally and requires the same ID and link across both reads before the merge request. Missing IDs, conflicting attempts and changed inputs hold the merge. After a pin change, audit the new base and request fresh verification. The trusted App remains responsible for publishing results. Release admission and any signed deployment receipts remain separate.
 
 ## Issue tools
 

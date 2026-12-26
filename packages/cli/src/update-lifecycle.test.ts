@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { validateUpdateHandoff } from "./update-handoff";
-import { planUpdates, inspectIndex, replacePin, validateLock, hash } from "./update-lifecycle-plan";
+import { validatePolicy, planUpdates, inspectIndex, replacePin, validateLock, hash } from "./update-lifecycle-plan";
 import { executeLifecycle } from "./update-lifecycle-run";
 
 const handoff = readFileSync("docs/examples/update-handoff.json");
@@ -19,6 +19,8 @@ const policy = {
   releasePath: "site",
   requiredChecks: ["security", "remote-verification"],
   checkApp: "independent-ci",
+  verificationWorker: "example/worker@sha256:" + "d".repeat(64),
+  verificationPolicy: "e".repeat(64),
   reviewers: ["alice"],
   maxAgeSeconds: 86400,
   automaticUpdates: { patch: true, minor: true, major: false },
@@ -32,6 +34,11 @@ const now = "2026-11-27T12:10:00Z";
 const head = "a".repeat(40),
   tree = "b".repeat(40),
   landed = "c".repeat(40);
+// Cross-checked with the standalone verification publisher's wire format.
+const inputDigest = "90cc52367765e1f518ef8889e21c0896b4868446b9ab5f50f097929a8c982824";
+const attempt = "12345678-1234-4234-8234-123456789abc";
+const externalId = inputDigest + ":" + attempt;
+const detailsUrl = "https://github.com/" + repository + "/actions/runs/123/attempts/1";
 const branch = policy.branch + "-" + baseSha.slice(0, 12);
 let state: string;
 beforeEach(() => {
@@ -59,6 +66,8 @@ function fixture() {
     checks: policy.requiredChecks.map((name) => ({
       name,
       head_sha: head,
+      external_id: externalId,
+      details_url: detailsUrl,
       app: { slug: policy.checkApp },
       status: "completed",
       conclusion: "success",
@@ -112,6 +121,67 @@ it("prepares a single PR, requests independent review and verifies one normal me
   ])
     expect(call).toHaveBeenCalledOnce();
 });
+it("requires immutable worker and policy pins only for automatic merging", () => {
+  for (const change of [
+    { verificationWorker: undefined },
+    { verificationPolicy: undefined },
+    { verificationWorker: "example/worker:latest" },
+    { verificationWorker: ["example/worker@sha256:" + "d".repeat(64)] },
+    { verificationPolicy: "e".repeat(63) },
+  ]) {
+    expect(() => validatePolicy({ ...policy, ...change } as typeof policy)).toThrow(/verification pins/i);
+  }
+  const unpinned = { ...policy, verificationWorker: undefined, verificationPolicy: undefined };
+  expect(() => validatePolicy({ ...unpinned, autoMerge: false })).not.toThrow();
+  expect(() => validatePolicy({ ...unpinned, enabled: false, autoMerge: false })).not.toThrow();
+});
+
+it.each([
+  ["different attempts", inputDigest + ":12345678-1234-4234-8234-123456789abd"],
+  ["missing identity", undefined],
+  ["invalid UUID", inputDigest + ":12345678-1234-1234-8234-123456789abc"],
+  ["trailing data", externalId + ":extra"],
+  ["non-string identity", [externalId]],
+])("rejects %s on a successful check", (_reason, id) => {
+  const { run, provider, live } = fixture();
+  run("prepare");
+  run("verify");
+  Object.assign(live.checks[1], { external_id: id });
+  expect(() => run("merge")).toThrow(/verification/i);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
+it("rejects an internally consistent run for different verification inputs", () => {
+  const { run, provider, live } = fixture();
+  run("prepare");
+  run("verify");
+  for (const check of live.checks) check.external_id = "0".repeat(64) + ":" + attempt;
+  expect(() => run("merge")).toThrow(/verification/i);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
+it("rejects conflicting workflow attempt links even if the external ID is repeated", () => {
+  const { run, provider, live } = fixture();
+  run("prepare");
+  run("verify");
+  live.checks[1].details_url = detailsUrl.replace("attempts/1", "attempts/2");
+  expect(() => run("merge")).toThrow(/verification/i);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
+it.each(["external_id", "details_url"] as const)("rejects a complete run switch between reads via %s", (field) => {
+  const { run, provider, live } = fixture();
+  run("prepare");
+  run("verify");
+  const replacement = structuredClone(live);
+  for (const check of replacement.checks)
+    check[field] = field === "external_id" ? externalId.slice(0, -1) + "d" : detailsUrl.slice(0, -1) + "2";
+  provider.live.mockReturnValueOnce(live).mockReturnValueOnce(replacement);
+  expect(() => run("merge")).toThrow(/verification/i);
+  expect(() => run("merge")).toThrow(/Unresolved/);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
 it("recovers lost creation and merge responses without repeating remote writes", () => {
   const { run, provider } = fixture();
   for (const call of [provider.push, provider.open, provider.merge]) {
