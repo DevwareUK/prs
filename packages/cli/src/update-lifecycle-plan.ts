@@ -170,6 +170,10 @@ export function planUpdates(
   };
 }
 
+const npmInstallFlags = [
+  "dev", "devOptional", "optional", "peer", "inBundle", "extraneous", "hasShrinkwrap", "link", "hasInstallScript",
+];
+
 // Accept only the requested entries. Package managers may change package metadata,
 // but must not move, add or delete any transitive or unreviewed dependency.
 export function validateLock(ecosystem: string, before: any, after: any, updates: Edit[]) {
@@ -193,6 +197,12 @@ export function validateLock(ecosystem: string, before: any, after: any, updates
         old.name === next.name,
       "Unexpected lock entry or install script",
     );
+    if (ecosystem === "npm") {
+      requireProof(
+        npmInstallFlags.every((key) => Object.hasOwn(old, key) === Object.hasOwn(next, key) && old[key] === next[key]),
+        "Unexpected npm install classification change",
+      );
+    }
     for (const [from, to] of [
       [old.resolved, next.resolved],
       [old.dist?.url, next.dist?.url],

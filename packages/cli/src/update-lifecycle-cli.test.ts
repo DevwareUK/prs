@@ -65,7 +65,7 @@ function fixture(extra = false, reviewers = ["alice"]) {
     "composer.json": {},
     "composer.lock": { packages: [{ name: "drupal/graphql_core_schema", version: "1.0.29" }] },
     "assets/package.json": {},
-    "assets/package-lock.json": { packages: { "node_modules/example-dependency": { version: "1.0.0" } } },
+    "assets/package-lock.json": { packages: { "": {}, "node_modules/example-dependency": { version: "1.0.0", dev: true } } },
   };
   if (extra) {
     files["tools/package.json"] = {};
@@ -187,13 +187,38 @@ it("edits just two locks without inherited credentials and dispatches once for A
   writeFileSync(
     join(tmp, "npm"),
     bin +
-      "const f='package-lock.json', lock=JSON.parse(fs.readFileSync(f));lock.packages['node_modules/example-dependency'].version='1.0.1';fs.writeFileSync(f,JSON.stringify(lock));",
+      `const assert = require("node:assert/strict");
+      const args = process.argv.slice(2);
+      const file = "package-lock.json", lock = JSON.parse(fs.readFileSync(file));
+      const item = lock.packages["node_modules/example-dependency"];
+      const flags = ["--ignore-scripts", "--no-fund", "--no-audit"];
+      if (args.includes("example-dependency@1.0.1")) {
+        assert.deepEqual(args, ["install", "--package-lock-only", ...flags, "example-dependency@1.0.1"]);
+        item.version = "1.0.1";
+        delete item.dev;
+        lock.packages[""] = {dependencies: {"example-dependency": "^1.0.1"}};
+        fs.writeFileSync("package.json", JSON.stringify(lock.packages[""]));
+      } else {
+        assert.deepEqual(lock.packages[""], {});
+        assert.equal(fs.readFileSync("package.json", "utf8"), "{}");
+        if (args[0] === "ci") {
+          assert.deepEqual(args, ["ci", "--dry-run", ...flags]);
+          assert.equal(item.dev, true);
+          process.exit(0);
+        }
+        assert.deepEqual(args, ["install", "--package-lock-only", ...flags]);
+        assert.equal(item.dev, undefined);
+        item.dev = true;
+      }
+      fs.writeFileSync(file, JSON.stringify(lock));`,
     { mode: 0o700 },
   );
   const { tree, files } = generateTree(cwd, tmp, plan);
   expect(tree).toMatch(/^[a-f0-9]{40}$/);
   expect(files.map((f) => f.path)).toEqual(["assets/package-lock.json", "composer.lock"]);
-  expect(files[0].content).toContain("1.0.1");
+  expect(JSON.parse(files[0].content).packages["node_modules/example-dependency"]).toEqual({
+    version: "1.0.1", dev: true,
+  });
   expect(files[1].content).toContain("1.0.30");
   expect(gh).not.toHaveBeenCalled();
 
