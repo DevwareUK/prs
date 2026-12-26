@@ -16,7 +16,8 @@ export function reviewer(plan: Plan, candidate: Candidate, auth: ReviewCredentia
   const { token, login, repository } = auth;
   requireProof(
     token &&
-      /^ghs_[A-Za-z0-9_]+$/.test(token) &&
+      // Installation tokens are opaque. Accept RFC 6750 section 2.1 bearer syntax after the GitHub prefix.
+      /^ghs_[A-Za-z0-9._~+/-]+=*$/.test(token) &&
       repository === policy.repository &&
       login &&
       /^[a-z0-9][a-z0-9-]*\[bot\]$/.test(login) &&

@@ -151,6 +151,46 @@ it("reproduces the exact lock tree between fresh reads, approves once and never 
   for (const name of readdirSync(dir)) expect(readFileSync(join(dir, name), "utf8")).not.toContain(token);
 });
 
+it.each(["ghs_fixture.header-1.payload_2.signature", "ghs_aZ09-._~+/=="])(
+  "submits a valid installation bearer unchanged (case %#)",
+  async (value) => {
+    const { auth, prepare, run, submit } = fixture();
+    auth.token = value;
+    prepare();
+    expect(await run("review")).toMatchObject({ status: "reviewed", head });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith(
+      "https://api.github.com/repos/example/commerce/pulls/9/reviews",
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer " + value }) }),
+    );
+  },
+);
+
+it.each([
+  "ghp_fixture",
+  "GHS_fixture",
+  "ghs_",
+  "ghs_==",
+  "ghs_=a",
+  "ghs_a=b",
+  " ghs_a",
+  "ghs_a ",
+  "ghs_a b",
+  "ghs_a\tb",
+  "ghs_a\n",
+  "ghs_a\r\nX-Test: injected",
+  "ghs_a:b",
+  "ghs_a%20",
+  "ghs_é",
+])("rejects a malformed installation bearer before submission (case %#)", (value) => {
+  const { auth, prepare, run, provider, submit } = fixture();
+  auth.token = value;
+  prepare();
+  expect(() => run("review")).toThrow(/independent review App/);
+  expect(provider.reproduce).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it.each([
   "repository",
   "login",
