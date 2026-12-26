@@ -82,6 +82,7 @@ function fixture(reviewers = policy.reviewers) {
     confirm: vi.fn(),
     issues: vi.fn(() => [11, 12]),
     build: vi.fn(() => ({ head, tree })),
+    reproduce: vi.fn(() => tree),
     branchHead: () => (published ? head : null),
     push: vi.fn(() => {
       published = true;

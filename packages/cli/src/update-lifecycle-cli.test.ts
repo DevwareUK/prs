@@ -22,6 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   gh.mockReset();
   rmSync(tmp, { recursive: true, force: true });
@@ -126,6 +127,23 @@ it("reads policy and inventory from the audited commit, holds a missing lock and
   expect(() => runUpdateLifecycle([...args, "--prepare", "--state-dir", "local-state"], cwd)).toThrow(/outside/);
   expect(gh).not.toHaveBeenCalled();
 });
+it("refuses an arbitrary review target or a held proposal in the edited lock before contacting GitHub", () => {
+  const { args, handoff } = fixture();
+  const review = [...args, "--state-dir", join(tmp, "state"), "--review"];
+  vi.stubEnv("PRS_REVIEW_TOKEN", "ghs_fake");
+  vi.stubEnv("PRS_REVIEW_REPOSITORY", repository);
+  vi.stubEnv("PRS_REVIEW_LOGIN", "reviewer[bot]");
+  expect(() => runUpdateLifecycle([...review, "--pr", "99"], cwd)).toThrow();
+  expect(process.env.PRS_REVIEW_TOKEN).toBeUndefined();
+  expect(() => runUpdateLifecycle([...review, "--merge"], cwd)).toThrow();
+  const proposal = JSON.parse(handoff.toString());
+  proposal.updates.push({
+    ...proposal.updates[0], package: "drupal/held", issueKey: "composer:drupal/held:1",
+  });
+  writeFileSync(join(cwd, "handoff.json"), JSON.stringify(proposal));
+  expect(() => runUpdateLifecycle(review, cwd)).toThrow(/held update/);
+  expect(gh).not.toHaveBeenCalled();
+});
 it("matches one issue for a grouped update and detects missing or tampered evidence before edits", () => {
   const { plan, coverage, handoff, comments, body } = fixture();
   const issues = [{ number: 4, body }];
@@ -154,12 +172,12 @@ it.each([
   expect(gh.mock.calls[1][0]).toContain("repos/example/commerce/pulls/10/requested_reviewers");
   expect(JSON.parse(gh.mock.calls[1][2])).toEqual({ reviewers: ["alice", "bob"] });
 });
-it("edits just two locks without inherited credentials and dispatches once for App-only review", () => {
+it("edits just two locks without inherited credentials and dispatches once for App-only review", async () => {
   const { plan, args, comments, body, baseSha } = fixture(false, ["reviewer[bot]"]);
   expect(runUpdateLifecycle(args, cwd)).toMatchObject({ status: "preview", updates: plan.updates });
   vi.stubEnv("PATH", tmp + ":" + process.env.PATH);
   vi.stubEnv("GH_TOKEN", "must-not-be-inherited");
-  const bin = "#!" + process.execPath + "\nconst fs = require('fs'); if(process.env.GH_TOKEN) process.exit(1);\n";
+  const bin = "#!" + process.execPath + "\nconst fs = require('fs'); if(process.env.GH_TOKEN || process.env.PRS_REVIEW_TOKEN) process.exit(1);\n";
   writeFileSync(
     join(tmp, "composer"),
     bin +
@@ -194,6 +212,9 @@ it("edits just two locks without inherited credentials and dispatches once for A
     base: { sha: baseSha, repo, ref: "main" },
     user: { login: "robot" },
   };
+  const approval = { id: 123, state: "APPROVED", submitted_at: now, user: { login: "reviewer[bot]" }, commit_id: head };
+  const post = vi.fn(async () => Response.json(approval));
+  vi.stubGlobal("fetch", post);
   const changes: string[] = [];
   let ref = false,
     opened = false;
@@ -215,6 +236,7 @@ it("edits just two locks without inherited credentials and dispatches once for A
     completed_at: now,
   }));
   gh.mockImplementation((argv: string[], _error: string, input?: string) => {
+    expect(process.env.PRS_REVIEW_TOKEN).toBeUndefined();
     const endpoint = (argv[3] ?? argv[1]).replace("repos/" + repository + "/", "").split("?")[0];
     const data = input && JSON.parse(input);
     if (data) changes.push(endpoint);
@@ -266,7 +288,7 @@ it("edits just two locks without inherited credentials and dispatches once for A
       case "commits/" + head + "/check-runs":
         return json({ total_count: checks.length, check_runs: checks });
       case "pulls/10/reviews":
-        return json([[{ state: "APPROVED", submitted_at: now, user: { login: "reviewer[bot]" }, commit_id: head }]]);
+        return json([post.mock.calls.length ? [approval] : []]);
       case "branches/main/protection/required_status_checks":
         return json({ strict: true, contexts: plan.policy.requiredChecks });
       case "graphql":
@@ -294,12 +316,18 @@ it("edits just two locks without inherited credentials and dispatches once for A
         throw Error("Unexpected provider operation " + endpoint);
     }
   });
-  for (const mode of ["prepare", "verify", "merge"]) {
+  for (const mode of ["prepare", "verify", "review", "merge"]) {
     for (let run = 0; run < 2; ++run) {
-      const result = runUpdateLifecycle([...args, "--state-dir", join(tmp, "state"), "--" + mode], cwd);
-      expect(result).toMatchObject({ status: mode === "verify" ? "requested" : mode + "d" });
+      if (mode === "review") {
+        vi.stubEnv("PRS_REVIEW_TOKEN", "ghs_fixture");
+        vi.stubEnv("PRS_REVIEW_LOGIN", approval.user.login);
+        vi.stubEnv("PRS_REVIEW_REPOSITORY", repository);
+      }
+      const result = await runUpdateLifecycle([...args, "--state-dir", join(tmp, "state"), "--" + mode], cwd);
+      expect(result).toMatchObject({ status: mode === "verify" ? "requested" : mode === "review" ? "reviewed" : mode + "d" });
     }
   }
+  expect(post).toHaveBeenCalledOnce();
   expect(changes.filter((path) => path !== "graphql")).toEqual([
     "git/trees",
     "git/commits",
@@ -308,4 +336,4 @@ it("edits just two locks without inherited credentials and dispatches once for A
     "dispatches",
     "pulls/10/merge",
   ]);
-});
+}, 20000);

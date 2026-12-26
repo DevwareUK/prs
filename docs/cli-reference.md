@@ -129,13 +129,26 @@ The default is a local preview. For a separately authorised write, add `--state-
 | --- | --- |
 | `--prepare` | Reconcile project issues and open work. Generate compatible lock changes in a disposable checkout and open one PR. Unsupported changes remain held. |
 | `--verify` | Request reviews from configured human collaborators and send one `prs-update-verification` repository dispatch for verification and App review. The provider receives version, repository, PR number, base SHA, head SHA, tree and named checks. |
+| `--review` | [Reproduce the lock changes](#independent-app-review) and approve the verified commit with a dedicated GitHub App. |
 | `--merge` | With `autoMerge` enabled, require fresh evidence, strict protection, independent approval and named checks from one [verified attempt](#verification-provider-contract) on the exact head. Confirm the merged commit, its parents and tree on main. |
 
 GitHub App logins ending in `[bot]` stay in the approval policy and are omitted from GitHub's collaborator review requests. Configure a separate trusted review workflow to handle the same dispatch, review the candidate independently and submit a pull request approval on the exact head. A mixed list permits any listed independent reviewer to approve. To require a specific App, use only its login, for example `"reviewers": ["example-reviewer[bot]"]`. A missing or stale approval blocks the merge even when all checks pass.
 
-Same-line Composer and npm edits must preserve declarations and unrelated locked entries. Optional Docker image rules in `images` require an explicitly approved package, version and digest, a single matching Compose source and platform verification. Keep stateful changes and protocol transitions under manual review. Install the tools for the allowed ecosystems on the trusted runner. The updater does not implement its own reviewer or assume that a verification request succeeded.
+Same-line Composer and npm edits must preserve declarations and unrelated locked entries. Optional Docker image rules in `images` require an explicitly approved package, version and digest, a single matching Compose source and platform verification. Keep stateful changes and protocol transitions under manual review. Install the tools for the allowed ecosystems on the trusted runner. Verification requests alone provide no evidence that checks passed.
 
 If a write is ambiguous, retain private records and reconcile that attempt before another action. Stop on unavailable checks, a changed base or head, stale evidence or conflicting work. A merge receipt is evidence of code delivery only. No infrastructure credential, release callback or deployment command is required.
+
+### Independent App review
+
+Run the reviewed PRS executable from trusted infrastructure with a trusted checkout. Use the same protected handoff, coverage and state directory as the preceding phases. Do not run candidate code or load credentials from the checkout. The trusted launcher supplies `PRS_REVIEW_REPOSITORY` (owner/repository), `PRS_REVIEW_LOGIN` (the sole policy reviewer, ending in `[bot]`) and `PRS_REVIEW_TOKEN` (a short-lived installation token scoped to this repository with pull request write access and no contents write access). Keep the App key outside PRS. The configured GitHub account handles all reads.
+
+```sh
+prs audit update --file "$run/update-handoff.json" --coverage "$run/release-coverage.json" --state-dir "$state" --review --json
+```
+
+Use a distinct App for verification and configure exactly two required checks with the [verification pins](#verification-provider-contract). PRS checks the dispatch receipts, managed issues, protection, reviews and verification attempt before and after regenerating the tree from the audited base in a fresh private directory. It refuses image changes, packages with policy exceptions, and held proposals in any edited lockfile. A mixed reviewer list requires a separate review process.
+
+The App token goes only to the GitHub review endpoint for the recorded PR and commit. PRS verifies the approval against a fresh GitHub read and returns `reviewed` with the review ID. After an uncertain response, rerun with the same evidence and a fresh token to reconcile one matching approval. A missing or ambiguous receipt requires operator inspection. PRS never repeats an uncertain submission or merges during review. Once a review intent exists, both merge checks require the same recorded approval ID, reviewer, candidate and verification attempt. Independent external reviewers can still operate without a local review intent or receipt.
 
 ### Verification provider contract
 

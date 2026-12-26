@@ -83,6 +83,8 @@ Before enabling automatic merges, pin the trusted worker image and verification 
 
 For independent GitHub App review, put the App login (for example, `example-reviewer[bot]`) in `reviewers` and connect its review workflow to the existing `prs-update-verification` dispatch. `prs audit update --verify` requests human reviewers directly. To require the App's approval, list only that App. The dispatch alone never authorises a merge.
 
+A trusted runner can use [`prs audit update --review`](docs/cli-reference.md#independent-app-review) after both checks pass. It independently rebuilds Composer and npm lockfiles from the audited base and approves only the prepared commit. Supply the dedicated App installation token only to this phase. Merging remains a separate operation.
+
 The example JSON files in `docs/examples/` are synthetic test data. Each audit collects fresh evidence. The same PRS workflow can use an independent verification provider without installing DSM.
 
 ## Workflow
@@ -162,7 +164,7 @@ prs audit validate-coverage --file <path> --json
 prs audit validate-handoff --file <path> --coverage <path> --repository <owner/repo> --base-sha <sha> --json
 prs audit inventory --base-sha <sha> [--write] --json
 prs audit evidence (--issue <number>|--draft-file <path>) --file <handoff> --coverage <path> --base-sha <sha> [--publish] --json
-prs audit update --file <handoff> --coverage <path> [--state-dir <private-directory>] [--prepare|--verify|--merge] --json
+prs audit update --file <handoff> --coverage <path> [--state-dir <private-directory>] [--prepare|--verify|--review|--merge] --json
 prs audit publish (--issue <number>|--pr <number>) --file <path> --section <name>
                   [--local-run <path>] [--media-manifest <path>]
 prs tool token-usage render --file <path> --output <path> --json

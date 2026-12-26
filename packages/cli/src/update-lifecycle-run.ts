@@ -2,8 +2,9 @@ import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, wr
 import { join } from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
 import { hash, requireProof, sha, verificationPins, type Plan, type Policy } from "./update-lifecycle-plan";
+import { approvedReviewId, reviewer, type ReviewCredentials } from "./update-review";
 
-export type Mode = "prepare" | "verify" | "merge";
+export type Mode = "prepare" | "verify" | "review" | "merge";
 type Commit = { head: string; tree: string };
 export type Candidate = Commit & {
   repository: string;
@@ -28,12 +29,13 @@ export type Live = Candidate & {
     conclusion: string;
     completed_at: string;
   }[];
-  reviews: { user: { login: string }; state: string; commit_id: string; submitted_at: string }[];
+  reviews: { id?: number; user: { login: string }; state: string; commit_id: string; submitted_at: string }[];
 };
 export type Provider = {
   confirm(): void;
   issues(): number[];
   build(): Commit;
+  reproduce(): string;
   branchHead(): string | null;
   push(head: string): void;
   pulls(): Candidate[];
@@ -49,16 +51,25 @@ export type Provider = {
 // The publisher hashes compact JSON in this exact order and adds a fresh UUID per attempt.
 function verificationDigest(policy: Policy, { baseSha, head, tree }: Candidate) {
   const { repository, checkApp: issuer, requiredChecks } = policy;
-  return hash(JSON.stringify({
-    baseSha, head, tree, ...verificationPins(policy), repository, issuer, checks: [...requiredChecks].sort(),
-  }));
+  return hash(
+    JSON.stringify({
+      baseSha,
+      head,
+      tree,
+      ...verificationPins(policy),
+      repository,
+      issuer,
+      checks: [...requiredChecks].sort(),
+    }),
+  );
 }
 
 const verificationId = /^[a-f0-9]{64}:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
-function admit(policy: Policy, candidate: Candidate, live: Live) {
+function admit(policy: Policy, candidate: Candidate, live: Live, approvalRequired = true) {
   const now = Date.now();
-  const fresh = (time: string) => Date.parse(time) <= now && now - Date.parse(time) <= policy.maxAgeSeconds * 1000;
+  const fresh = (time: string) =>
+    Date.parse(time) <= now && now - Date.parse(time) <= policy.maxAgeSeconds * 1000;
   requireProof(
     Object.entries(candidate).every(([key, value]) => value === live[key as keyof Candidate]) &&
       live.tip === candidate.baseSha &&
@@ -83,7 +94,9 @@ function admit(policy: Policy, candidate: Candidate, live: Live) {
     );
     const { external_id: id, details_url: url = null } = runs[0];
     requireProof(
-      typeof id === "string" && verificationId.test(id) && id.startsWith(expected + ":") &&
+      typeof id === "string" &&
+        verificationId.test(id) &&
+        id.startsWith(expected + ":") &&
         (url === null || typeof url === "string"),
       "Missing or mismatched verification inputs for " + name,
     );
@@ -96,14 +109,15 @@ function admit(policy: Policy, candidate: Candidate, live: Live) {
   }
   requireProof(
     ![...latest.values()].some((review) => review.state === "CHANGES_REQUESTED") &&
-      [...latest.entries()].some(
-        ([login, review]) =>
-          login !== live.author.toLowerCase() &&
-          policy.reviewers.some((user) => user.toLowerCase() === login) &&
-          review.state === "APPROVED" &&
-          review.commit_id === live.head &&
-          fresh(review.submitted_at),
-      ),
+      (!approvalRequired ||
+        [...latest.entries()].some(
+          ([login, review]) =>
+            login !== live.author.toLowerCase() &&
+            policy.reviewers.some((user) => user.toLowerCase() === login) &&
+            review.state === "APPROVED" &&
+            review.commit_id === live.head &&
+            fresh(review.submitted_at),
+        )),
     "Missing independent exact-head approval",
   );
   requireProof(attempt, "Missing verification attempt");
@@ -139,7 +153,13 @@ function journal(dir: string, baseSha: string) {
   };
 }
 
-export function executeLifecycle(mode: Mode, plan: Plan, state: string, provider: Provider) {
+export function executeLifecycle(
+  mode: Mode,
+  plan: Plan,
+  state: string,
+  provider: Provider,
+  auth: ReviewCredentials = {},
+) {
   const { policy, updates, held, baseSha } = plan;
   requireProof(policy.enabled && (mode !== "merge" || policy.autoMerge), "Update operation disabled");
   if (!updates.length) return { status: "unchanged", held };
@@ -161,7 +181,10 @@ export function executeLifecycle(mode: Mode, plan: Plan, state: string, provider
     log.write("build", { binding, head, tree, issues });
   }
   const build = log.read("build");
-  requireProof(build.binding === binding && sha.test(build.head) && sha.test(build.tree), "Update inputs changed");
+  requireProof(
+    build.binding === binding && sha.test(build.head) && sha.test(build.tree),
+    "Update inputs changed",
+  );
   const { head, tree, issues } = build;
   const confirm = () => {
     provider.confirm();
@@ -210,14 +233,19 @@ export function executeLifecycle(mode: Mode, plan: Plan, state: string, provider
   );
   const current = () => {
     confirm();
-    requireProof(same(provider.pull(number), candidate) && provider.branchHead() === head, "Pull request changed");
+    requireProof(
+      same(provider.pull(number), candidate) && provider.branchHead() === head,
+      "Pull request changed",
+    );
   };
   if (mode === "prepare") {
     current();
     return { status: "prepared", head, number, held };
   }
   if (mode === "verify") {
-    const reviewers = policy.reviewers.filter((login) => login.toLowerCase() !== candidate.author.toLowerCase());
+    const reviewers = policy.reviewers.filter(
+      (login) => login.toLowerCase() !== candidate.author.toLowerCase(),
+    );
     requireProof(reviewers.length, "No independent reviewer configured");
     for (const step of ["review", "verification"]) {
       current();
@@ -233,12 +261,73 @@ export function executeLifecycle(mode: Mode, plan: Plan, state: string, provider
     return { status: "requested", head, number, held };
   }
 
+  if (mode === "review") {
+    const app = reviewer(plan, candidate, auth);
+    const inspect = () => {
+      requireProof(!log.has("merge"), reconcile);
+      for (const name of ["review", "review-requested", "verification", "verification-requested"]) {
+        requireProof(log.has(name) && same(log.read(name), candidate), reconcile);
+      }
+      current();
+      requireProof(same(provider.pulls(), [candidate]), "Ambiguous maintenance work");
+      const live = provider.live(candidate);
+      const attempt = admit(policy, candidate, live, false);
+      const reviews = live.reviews.filter(
+        (r) => r.user.login.toLowerCase() === app.login && r.commit_id === head,
+      );
+      return { attempt, reviews };
+    };
+    const before = inspect();
+    requireProof(provider.reproduce() === tree, "Reproduced lock tree differs from the prepared commit");
+    const after = inspect();
+    requireProof(same(before.attempt, after.attempt), "Verification attempt changed during review");
+    const intent = { candidate, binding, reviewer: app.login, attempt: after.attempt };
+    const receipt = (review: Live["reviews"][number]) => ({
+      ...intent,
+      id: approvedReviewId(policy, candidate, review),
+    });
+    const finish = (data: typeof after, posted?: Live["reviews"][number]) => {
+      requireProof(same(data.attempt, intent.attempt) && data.reviews.length === 1, reconcile);
+      const approved = receipt(data.reviews[0]);
+      if (posted !== undefined) requireProof(same(receipt(posted), approved), reconcile);
+      if (!log.has("approved")) log.write("approved", approved);
+      else requireProof(same(log.read("approved"), approved), reconcile);
+      return { status: "reviewed", head, number, reviewId: approved.id, held };
+    };
+    if (log.has("approval")) {
+      requireProof(same(log.read("approval"), intent), reconcile);
+      return finish(after);
+    }
+    requireProof(!log.has("approved") && !before.reviews.length && !after.reviews.length, reconcile);
+    log.write("approval", intent);
+    return app.submit().then((posted) => {
+      requireProof(posted, "Missing approval receipt");
+      return finish(inspect(), posted);
+    });
+  }
+
   if (!log.has("merge")) {
-    current();
-    const attempt = admit(policy, candidate, provider.live(candidate));
+    const mergeProof = () => {
+      current();
+      const live = provider.live(candidate);
+      const attempt = admit(policy, candidate, live);
+      // A separately operated reviewer may have no local intent. Once this
+      // installation has attempted approval, only its reconciled review counts.
+      if (!log.has("approval") && !log.has("approved")) return { attempt };
+      requireProof(log.has("approval") && log.has("approved"), reconcile);
+      const reviewer = policy.reviewers[0];
+      const intent = { candidate, binding, reviewer, attempt };
+      const reviews = live.reviews.filter(
+        (review) => review.user.login.toLowerCase() === reviewer && review.commit_id === head,
+      );
+      requireProof(same(log.read("approval"), intent) && reviews.length === 1, reconcile);
+      const id = approvedReviewId(policy, candidate, reviews[0]);
+      requireProof(same(log.read("approved"), { ...intent, id }), reconcile);
+      return { attempt, id };
+    };
+    const attempt = mergeProof();
     log.write("merge", candidate);
-    current();
-    const confirmed = admit(policy, candidate, provider.live(candidate));
+    const confirmed = mergeProof();
     requireProof(same(attempt, confirmed), "Verification attempt changed before merge");
     provider.merge(candidate);
   }
