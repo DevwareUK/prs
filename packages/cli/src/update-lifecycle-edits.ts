@@ -39,27 +39,17 @@ function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv) {
   if (ecosystem === "npm") {
     const manifest = join(cwd, "package.json");
     const original = readFileSync(manifest);
-    command(
-      cwd,
-      "npm",
-      [
-        "install",
-        "--package-lock-only",
-        "--ignore-scripts",
-        "--no-fund",
-        "--no-audit",
-        ...edits.map((u) => u.package + "@" + u.targetVersion),
-      ],
-      env,
-    );
-    // npm install may rewrite the declared dependency ranges. Retain the
-    // reviewed ranges and ask npm ci to verify that the lock still satisfies them.
+    const install = ["install", "--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"];
+    command(cwd, "npm", [...install, ...edits.map((u) => u.package + "@" + u.targetVersion)], env);
+    // Targeting a transitive package temporarily makes it a direct dependency.
+    // Restore the reviewed declarations before npm recomputes install flags.
     writeFileSync(manifest, original);
     const lock = read(file);
     if (!isDeepStrictEqual(lock.packages[""], before.packages[""])) {
       lock.packages[""] = before.packages[""];
       writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
     }
+    command(cwd, "npm", install, env);
     command(cwd, "npm", ["ci", "--dry-run", "--ignore-scripts", "--no-fund", "--no-audit"], env);
   } else {
     command(

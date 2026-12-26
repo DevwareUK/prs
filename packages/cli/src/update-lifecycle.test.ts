@@ -279,6 +279,20 @@ it("holds stale audit runs and inventory drift even if the local policy would ap
   vi.advanceTimersByTime(86400000);
   expect(() => plan()).toThrow(/stale/i);
 });
+it.each(["dev", "devOptional", "optional", "peer", "inBundle", "extraneous", "hasShrinkwrap", "link", "hasInstallScript"])(
+  "rejects added, removed or changed npm %s flags on the selected package",
+  (flag) => {
+    const lock = (version: string, value?: boolean) => ({
+      packages: { "node_modules/example-dependency": { version, ...(value === undefined ? {} : { [flag]: value }) } },
+    });
+    for (const [from, to] of [[true, undefined], [undefined, true], [false, true], [true, false], [undefined, false]]) {
+      expect(() => validateLock("npm", lock("1.0.0", from), lock("1.0.1", to), [updates[1]])).toThrow();
+    }
+    if (!["link", "hasInstallScript"].includes(flag)) {
+      validateLock("npm", lock("1.0.0", true), lock("1.0.1", true), [updates[1]]);
+    }
+  },
+);
 it("rejects additional lock mutations, including nested npm dependency drift", () => {
   const before = {
     packages: { "node_modules/example-dependency": { version: "1.0.0" }, extra: { version: "3.0.0" } },

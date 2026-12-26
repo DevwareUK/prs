@@ -81,6 +81,8 @@ After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh you
 
 Before enabling automatic merges, pin the trusted worker image and verification policy in the reviewed base commit. The [verification provider contract](docs/cli-reference.md#verification-provider-contract) requires one attempt ID across all required checks and both merge eligibility reads. Disabled policies and preparation-only projects can omit these pins.
 
+For npm updates, PRS restores the original manifest and lockfile root after selecting versions, then runs a script-free lockfile-only install and a dry-run clean install. Preparation and independent review both reject changes to install flags, including a development dependency becoming a production dependency.
+
 For independent GitHub App review, put the App login (for example, `example-reviewer[bot]`) in `reviewers` and connect its review workflow to the existing `prs-update-verification` dispatch. `prs audit update --verify` requests human reviewers directly. To require the App's approval, list only that App. The dispatch alone never authorises a merge.
 
 A trusted runner can use [`prs audit update --review`](docs/cli-reference.md#independent-app-review) after both checks pass. It independently rebuilds Composer and npm lockfiles from the audited base and approves only the prepared commit. Supply the dedicated App installation token only to this phase. Merging remains a separate operation.
