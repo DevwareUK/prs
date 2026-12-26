@@ -5,7 +5,8 @@ import { parseArgs } from "node:util";
 import { validateReleaseCoverage } from "./release-coverage";
 import { validateUpdateHandoff } from "./update-handoff";
 import { discoverInventory } from "./update-inventory";
-import { git } from "./update-lifecycle-edits";
+import { allowHeldNeighbour, verifyScopedBase } from "./update-base-proof";
+import { command, git } from "./update-lifecycle-edits";
 import { githubProvider } from "./update-lifecycle-github";
 import { hash, planUpdates, requireProof, sha, type Policy } from "./update-lifecycle-plan";
 import { takeReviewCredentials } from "./update-review";
@@ -102,6 +103,29 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
       })),
     );
   }
+  const proposals = [...validated.held, ...validated.groups.flatMap((group) => group.updates)];
+  for (const path of new Set(plan.updates.filter((u) => u.proof).map((u) => u.path))) {
+    const edits = plan.updates.filter((u) => u.path === path);
+    const patchOwners = discovered.components.flatMap((row) =>
+      row.type === "composer-patch" && row.manifest === path.replace(/composer\.lock$/, "composer.json") &&
+      row.source ? [row.source] : []);
+    const trackedLock = (file: string) => {
+      requireProof(discovered.components.some((row) => row.path === file && row.type === edits[0].ecosystem),
+        "Unknown workspace lock");
+      return command(cwd, "git", ["show", baseSha + ":" + file]);
+    };
+    const valid = verifyScopedBase(report, edits, trackedLock(path), patchOwners, trackedLock);
+    const disjoint = plan.held.every((item) => {
+      const held = proposals.find((edit) => edit.issueKey === item.issueKey);
+      return held && allowHeldNeighbour(edits, held, item.reasons);
+    });
+    if (!valid || !disjoint) {
+      plan.updates = plan.updates.filter((u) => u.path !== path);
+      plan.held.push(...edits.map(({ issueKey }) => ({
+        issueKey, reasons: [valid ? "conflicting-held-update" : "invalid-lock-proof"],
+      })));
+    }
+  }
   const started = Date.parse(JSON.parse(coverage.toString()).startedAt);
   function fresh() {
     requireProof(
@@ -114,13 +138,11 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
   if (!modes.length) return { status: "preview", repository, baseSha, updates, held, gaps: validated.gaps };
   requireProof(policy.enabled && (modes[0] !== "merge" || policy.autoMerge), "Update operation disabled");
   if (modes[0] === "review") {
-    const proposals = [...validated.held, ...validated.groups.flatMap((group) => group.updates)];
-    const affected = new Set(updates.map((edit) => edit.path));
     requireProof(
       credentials.repository === repository &&
         held.every((item) => {
           const proposal = proposals.find((edit) => edit.issueKey === item.issueKey);
-          return proposal && !affected.has(proposal.path);
+          return proposal && allowHeldNeighbour(updates, proposal, item.reasons);
         }),
       "Untrusted review repository or held update in a proposed lockfile",
     );

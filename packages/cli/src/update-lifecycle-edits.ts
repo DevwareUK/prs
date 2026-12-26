@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
+  hash,
   inspectIndex,
+  npmPinPath,
   replacePin,
   requireProof,
   validateLock,
@@ -23,7 +25,8 @@ export function command(cwd: string, name: string, args: string[], env = process
     });
   } catch {
     // Never forward package manager, registry or transport diagnostics into a public log.
-    throw Error(name + " failed during update. Inspect the private checkout and reconcile any pending write.");
+    const label = isAbsolute(name) ? "Package manager" : name;
+    throw Error(label + " failed during update. Inspect the private checkout and reconcile any pending write.");
   }
 }
 export const git = (cwd: string, ...args: string[]) =>
@@ -32,29 +35,66 @@ export const git = (cwd: string, ...args: string[]) =>
     .trim();
 const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
 
-function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv) {
-  const { ecosystem } = edits[0];
+// Proofs constrain an operator-installed tool. No executable path or command
+// comes from the audit, and neither repository can supply PATH entries.
+function pinnedSolver(edit: Edit, env: NodeJS.ProcessEnv, roots: string[]) {
+  const { ecosystem, proof } = edit;
+  requireProof(ecosystem === "composer" || ecosystem === "npm", "Unsupported solver");
+  if (!proof) return ecosystem;
+  const outside = (path: string) => roots.every((root) => path !== root && !path.startsWith(root + sep));
+  const directories = (env.PATH ?? "").split(delimiter).filter((p) => isAbsolute(p) && existsSync(p))
+    .map((p) => realpathSync(p)).filter(outside);
+  env.PATH = directories.join(delimiter);
+  const tool = directories.map((dir) => join(dir, ecosystem)).find((p) => existsSync(p));
+  requireProof(tool, "Missing installed solver");
+  const executable = realpathSync(tool);
+  requireProof(outside(executable) && lstatSync(executable).isFile(), "Untrusted solver path");
+  const composer = ecosystem === "composer";
+  if (composer || proof.solverSha256 !== undefined) {
+    requireProof(proof.solverSha256 === hash(readFileSync(executable)), "Unexpected solver digest");
+  }
+  const flags = composer ? ["--version", "--no-ansi", "--no-plugins", "--no-scripts"] : ["--version"];
+  const output = command(env.HOME!, executable, flags, env).toString().trim();
+  const version = composer ? /^Composer version (\S+)(?:\s|$)/.exec(output)?.[1] : output;
+  requireProof(version === proof.solverVersion, "Unexpected solver version");
+  return executable;
+}
+
+function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv, roots: string[]) {
+  const { ecosystem, proof } = edits[0];
+  requireProof(edits.every((item) => item.ecosystem === ecosystem && isDeepStrictEqual(item.proof, proof)),
+    "Inconsistent lock proofs");
+  if (proof) requireProof(hash(readFileSync(file)) === proof.baseSha256, "Unexpected base lock digest");
+  const solver = pinnedSolver(edits[0], env, roots);
   const cwd = dirname(file),
     before = read(file);
   if (ecosystem === "npm") {
     const manifest = join(cwd, "package.json");
     const original = readFileSync(manifest);
-    const install = ["install", "--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"];
-    command(cwd, "npm", [...install, ...edits.map((u) => u.package + "@" + u.targetVersion)], env);
-    // Targeting a transitive package temporarily makes it a direct dependency.
-    // Restore the reviewed declarations before npm recomputes install flags.
-    writeFileSync(manifest, original);
-    const lock = read(file);
-    if (!isDeepStrictEqual(lock.packages[""], before.packages[""])) {
-      lock.packages[""] = before.packages[""];
-      writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
+    const flags = ["--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"];
+    const nested = edits.map((u) => npmPinPath(before, u)).some((path) => path.includes("/node_modules/"));
+    if (nested) {
+      // Installing a nested version by name can overwrite a different root copy.
+      // Resolve in place, then validate the entire diff against the requested pins.
+      command(cwd, solver, ["update", ...flags], env);
+    } else {
+      const install = ["install", ...flags];
+      command(cwd, solver, [...install, ...edits.map((u) => u.package + "@" + u.targetVersion)], env);
+      // Targeting a transitive package temporarily makes it a direct dependency.
+      // Restore the reviewed declarations before npm recomputes install flags.
+      writeFileSync(manifest, original);
+      const lock = read(file);
+      if (!isDeepStrictEqual(lock.packages[""], before.packages[""])) {
+        lock.packages[""] = before.packages[""];
+        writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
+      }
+      command(cwd, solver, install, env);
     }
-    command(cwd, "npm", install, env);
-    command(cwd, "npm", ["ci", "--dry-run", "--ignore-scripts", "--no-fund", "--no-audit"], env);
+    command(cwd, solver, ["ci", "--dry-run", "--ignore-scripts", "--no-fund", "--no-audit"], env);
   } else {
     command(
       cwd,
-      "composer",
+      solver,
       [
         "update",
         "--no-install",
@@ -66,6 +106,7 @@ function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv) {
       env,
     );
   }
+  if (proof) requireProof(hash(readFileSync(file)) === proof.candidateSha256, "Unexpected candidate lock digest");
   validateLock(ecosystem, before, read(file), edits);
 }
 
@@ -95,7 +136,7 @@ export function generateTree(cwd: string, temp: string, plan: Plan) {
         text = replacePin(text, edit);
       }
       writeFileSync(file, text);
-    } else editLock(file, edits, env);
+    } else editLock(file, edits, { ...env }, [realpathSync(cwd), realpathSync(checkout)]);
     expected.set(path, readFileSync(file));
   }
   const changed = git(checkout, "diff", "--name-only", "HEAD").split("\n").sort();

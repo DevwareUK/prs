@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { UpdateHandoff, type UpdateProposal } from "@prs/contracts";
 import { validateReleaseCoverage } from "./release-coverage";
+import { scopedInventory, scopedObservation, workspaceCoverage } from "./update-scope";
 
 type Coverage = ReturnType<typeof validateReleaseCoverage>;
 
@@ -20,23 +21,37 @@ function holdReasons(item: UpdateProposal, coverage: Coverage, now: number) {
   if (item.risk !== "compatible") reasons.push(item.risk);
   if (item.exclusions.length) reasons.push("excluded");
   if (!supportedUpgrade(item.lockedVersion, item.targetVersion)) reasons.push("unsupported-version");
-  if (coverage.inventoryGaps.length) reasons.push("inventory-gaps");
   const matches = (scope: { path: string; ecosystem: string }) =>
     scope.path === item.path && scope.ecosystem === item.ecosystem;
   const lock = coverage.lockfiles.find(matches);
-  if (!lock || lock.status !== "complete" || !lock.checkedCount) reasons.push("incomplete-release");
+  const scoped = !!lock?.proof && (item.ecosystem === "npm" ||
+    (item.ecosystem === "composer" && !!lock.proof.solverSha256));
+  if (lock?.proof && !scoped) reasons.push("invalid-solver-proof");
+  if (scoped && item.ecosystem === "npm" && !workspaceCoverage(coverage, item.path, now)) reasons.push("incomplete-workspace");
+  if (coverage.inventoryGaps.length && !(scoped && scopedInventory(coverage, item))) reasons.push("inventory-gaps");
+  if (!lock || !lock.checkedCount || (lock.status !== "complete" &&
+      !(scoped && scopedObservation(lock, lock, item)))) reasons.push("incomplete-release");
   const advisories = coverage.advisories.filter(matches);
   if (!advisories.length || advisories.some(row =>
     row.repository !== coverage.baseline.repository || row.revision !== coverage.baseline.revision ||
-    !row.sources.length || row.gaps.length || row.checkedCount !== lock?.packageCount ||
+    !row.sources.length || ((row.gaps.length || row.checkedCount !== lock?.packageCount) &&
+      !(scoped && lock && scopedObservation(lock, row, item))) ||
     Date.parse(row.observedAt) < Date.parse(coverage.startedAt) || Date.parse(row.observedAt) > now
   )) reasons.push("incomplete-advisory");
-  const findings = lock?.findings.filter(row => row.package === item.package && row.lockedVersion === item.lockedVersion);
+  const findings = lock?.findings.filter(row => row.package === item.package &&
+    row.lockedVersion === item.lockedVersion &&
+    !(scoped && row.status === "held" && row.targetVersion !== item.targetVersion &&
+      /^v?\d+\.\d+\.\d+$/.test(row.targetVersion) &&
+      Number(row.targetVersion.replace(/^v/, "").split(".")[0]) > Number(item.lockedVersion.replace(/^v/, "").split(".")[0]) &&
+      (!row.schedule?.preparation || row.schedule.preparation.status === "paused")));
   const finding = findings?.[0];
   if (findings?.length !== 1 || !finding || finding.status !== "compatible" ||
       finding.targetVersion !== item.targetVersion || finding.evidence !== item.compatibilityEvidence) {
     reasons.push("unverified-finding");
-  } else if (finding.schedule?.preparation && finding.schedule.preparation.status !== "paused") {
+  }
+  if (lock?.findings.some((row) =>
+    (scoped || (row.package === item.package && row.lockedVersion === item.lockedVersion)) &&
+    (row.status === "scheduled" || (row.schedule?.preparation && row.schedule.preparation.status !== "paused")))) {
     reasons.push("existing-preparation");
   }
   return reasons;
@@ -64,7 +79,8 @@ export function validateUpdateHandoff(input: unknown, receipt: Buffer, expected:
   const pins = new Set<string>();
   const groups = new Map<string, { owner: string; releasePath: string; updates: UpdateProposal[] }>();
   const held: (UpdateProposal & { reasons: string[] })[] = [];
-  for (const item of updates.sort((a, b) => a.issueKey < b.issueKey ? -1 : a.issueKey > b.issueKey ? 1 : 0)) {
+  const proposals = [...updates, ...(coverage.heldProposals ?? [])];
+  for (const item of proposals.sort((a, b) => a.issueKey < b.issueKey ? -1 : a.issueKey > b.issueKey ? 1 : 0)) {
     const { issueKey, ecosystem, path, owner, releasePath } = item;
     const pin = JSON.stringify([ecosystem, path, item.package, item.lockedVersion]);
     const previous = keys.get(issueKey);
@@ -84,5 +100,6 @@ export function validateUpdateHandoff(input: unknown, receipt: Buffer, expected:
   }
   const gaps = [...coverage.inventoryGaps, ...coverage.lockfiles.flatMap(lock => lock.gaps),
     ...coverage.advisories.flatMap(observation => observation.gaps)];
-  return { ...identity, status: "validated", groups: [...groups.values()], held, gaps };
+  const proofs = coverage.lockfiles.flatMap(({ ecosystem, path, proof }) => proof ? [{ ecosystem, path, proof }] : []);
+  return { ...identity, ...(proofs.length ? { proofs } : {}), status: "validated", groups: [...groups.values()], held, gaps };
 }

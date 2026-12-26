@@ -76,6 +76,8 @@ export function validateReleaseCoverage(input: unknown, now = Date.now()) {
     baseline,
     startedAt,
     inventoryGaps,
+    ...(parsed.data.workspaces && { workspaces: parsed.data.workspaces }),
+    ...(parsed.data.heldProposals && { heldProposals: parsed.data.heldProposals }),
     lockfiles: coverage,
     advisories,
   };

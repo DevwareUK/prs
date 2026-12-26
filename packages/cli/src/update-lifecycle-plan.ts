@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { UpdateProposal } from "@prs/contracts";
+import type { LockProof, UpdateProposal } from "@prs/contracts";
 import type { validateUpdateHandoff } from "./update-handoff";
 
 export function requireProof(value: unknown, reason: string): asserts value {
@@ -36,7 +36,7 @@ type Inventory = {
   components: { type: string; path: string; owner: string; manifest?: string; source?: string }[];
 };
 type Validated = ReturnType<typeof validateUpdateHandoff>;
-export type Edit = UpdateProposal & { digest?: string };
+export type Edit = UpdateProposal & { digest?: string; proof?: LockProof };
 export type Plan = ReturnType<typeof planUpdates>;
 
 export function verificationPins(policy: Pick<Policy, "verificationWorker" | "verificationPolicy">) {
@@ -156,7 +156,10 @@ export function planUpdates(
           packageName.test(edit.package) &&
           ((ecosystem === "npm" && /(^|\/)package-lock\.json$/.test(path)) ||
             (ecosystem === "composer" && /(^|\/)composer\.lock$/.test(path)));
-        if (allowed) updates.push(edit);
+        if (allowed) {
+          const proof = validated.proofs?.find((row) => row.path === path && row.ecosystem === ecosystem)?.proof;
+          updates.push(proof ? { ...edit, proof } : edit);
+        }
       }
       if (!allowed) held.push({ issueKey, reasons: ["manual-policy-or-unknown-scope"] });
     }
@@ -174,13 +177,32 @@ const npmInstallFlags = [
   "dev", "devOptional", "optional", "peer", "inBundle", "extraneous", "hasShrinkwrap", "link", "hasInstallScript",
 ];
 
+// Resolve once against the original lock. Another copy can already have the
+// target version, so looking up the new version could select a different path.
+export function npmPinPath(lock: any, edit: Edit) {
+  const suffix = "node_modules/" + edit.package;
+  const matches = Object.keys(lock.packages).filter((path) =>
+    (path === suffix || path.endsWith("/" + suffix)) && lock.packages[path]?.version === edit.lockedVersion,
+  );
+  requireProof(matches.length === 1, "Missing or ambiguous npm pin");
+  const path = matches[0];
+  const entry = lock.packages[path];
+  requireProof(
+    /^(?:node_modules\/(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*\/)*$/i.test(path.slice(0, -suffix.length)) &&
+      (entry.name === undefined || entry.name === edit.package) && !entry.link,
+    "Unsupported npm installation path or alias",
+  );
+  return path;
+}
+
 // Accept only the requested entries. Package managers may change package metadata,
 // but must not move, add or delete any transitive or unreviewed dependency.
 export function validateLock(ecosystem: string, before: any, after: any, updates: Edit[]) {
   const expected = structuredClone(before);
   for (const edit of updates) {
+    const path = ecosystem === "npm" ? npmPinPath(before, edit) : undefined;
     const lookup = (lock: any) => {
-      if (ecosystem === "npm") return lock.packages["node_modules/" + edit.package];
+      if (path) return lock.packages[path];
       const matches = [...lock.packages, ...(lock["packages-dev"] ?? [])].filter(
         (row) => row.name === edit.package,
       );

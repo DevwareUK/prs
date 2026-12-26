@@ -70,6 +70,8 @@ In a PRS-configured checkout, invoke the `prs-update-audit` skill in Codex, Clau
 
 Invoke the skill as `prs-update-audit --jdi` to authorize publication of the verified backlog for the selected project. A host schedule can run it daily when you explicitly authorize the same invocation for a named project and bind the schedule to that checkout. An identical rerun compares live issues, comments and labels and skips matching writes. The audit keeps evidence and retry receipts under `.prs/runs` and reports gaps alongside its results.
 
+A [scoped lock proof](docs/cli-reference.md#partial-coverage-for-lock-only-updates) lets verified npm and Composer updates proceed alongside unrelated audit gaps. Keep all exceptions visible. Preparation and independent review must use matching operator-installed tools and reproduce the audited lock bytes. Preview with `prs audit update` to see eligible and held packages before any write.
+
 After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh your host with `prs skills install codex` (or `claude-code` or `copilot`). Run `prs skills validate --json` before enabling a consumer. Local `prs audit validate-handoff` checks the [daily update handoff](docs/cli-reference.md#update-handoff) against its coverage file and independently supplied repository and base SHA. PRS handles the [daily update lifecycle](docs/cli-reference.md#daily-update-lifecycle) through verified merge. Separate authorisations control publication, coding, verification requests and merging. No PRS command in this workflow schedules or dispatches a deployment.
 
 | Record | Maintainer | Purpose |

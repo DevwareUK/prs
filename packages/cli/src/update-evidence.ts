@@ -41,9 +41,9 @@ export function buildEvidence(
   if (!keys.length || new Set(keys).size !== keys.length) throw new Error("Missing or duplicate issue keys");
   const result = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
   const report = validateReleaseCoverage(JSON.parse(coverage.toString()));
-  const selected = [...result.groups.flatMap((g) => g.updates), ...result.held]
-    .filter((row) => keys.includes(row.issueKey))
+  const proposals = [...result.groups.flatMap((g) => g.updates), ...result.held]
     .sort((a, b) => (a.issueKey < b.issueKey ? -1 : 1));
+  const selected = proposals.filter((row) => keys.includes(row.issueKey));
   if (selected.length !== keys.length) throw new Error("Issue keys do not match the validated handoff");
   const reasons = new Map(result.held.map((row) => [row.issueKey, row.reasons]));
   const updates = selected.map((row) => ({
@@ -58,8 +58,13 @@ export function buildEvidence(
     exclusions: row.exclusions.length,
     held: reasons.get(row.issueKey) ?? [],
   }));
-  const scopes = report.lockfiles
-    .filter((lock) => selected.some((u) => u.path === lock.path && u.ecosystem === lock.ecosystem))
+  const locks = report.lockfiles.filter((lock) =>
+    selected.some((u) => u.path === lock.path && u.ecosystem === lock.ecosystem),
+  );
+  const scoped = locks.some((lock) => lock.proof !== undefined);
+  const affected = proposals.filter((p) =>
+    locks.some((lock) => lock.path === p.path && lock.ecosystem === p.ecosystem));
+  const scopes = locks
     .map((lock) => ({
       ecosystem: identifier(lock.ecosystem),
       path: identifier(lock.path),
@@ -73,8 +78,19 @@ export function buildEvidence(
     .sort((a, b) => compact(a).localeCompare(compact(b), "en"));
   const identity = { version: 1, repository, baseSha };
   const extracts = {
-    coverage: { ...identity, inventoryGaps: report.inventoryGaps.length, scopes },
-    handoff: { ...identity, updates },
+    coverage: {
+      ...identity,
+      ...(scoped && { receiptSha256: result.coverageSha256 }),
+      inventoryGaps: report.inventoryGaps.length,
+      scopes,
+    },
+    handoff: {
+      ...identity,
+      ...(scoped && {
+        proposalsSha256: digest(JSON.stringify(affected, (key, value) => key === "reasons" ? undefined : value)),
+      }),
+      updates,
+    },
   };
   const hashes = ["coverage", "handoff"].map(
     (key, i) => "- " + key + " SHA-256: `" + digest(compact(i ? extracts.handoff : extracts.coverage)) + "`",
