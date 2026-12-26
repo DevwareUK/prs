@@ -85,7 +85,7 @@ For npm updates, PRS restores the original manifest and lockfile root after sele
 
 For independent GitHub App review, put the App login (for example, `example-reviewer[bot]`) in `reviewers` and connect its review workflow to the existing `prs-update-verification` dispatch. `prs audit update --verify` requests human reviewers directly. To require the App's approval, list only that App. The dispatch alone never authorises a merge.
 
-A trusted runner can use [`prs audit update --review`](docs/cli-reference.md#independent-app-review) after both checks pass. It independently rebuilds Composer and npm lockfiles from the audited base and approves only the prepared commit. Supply the dedicated App installation token only to this phase. Merging remains a separate operation.
+A trusted runner can use [`prs audit update --review`](docs/cli-reference.md#independent-app-review) after both checks pass. It independently rebuilds Composer and npm lockfiles from the audited base and approves only the prepared commit. Supply the dedicated App installation token only to this phase through `PRS_REVIEW_TOKEN`. Both legacy and stateless `ghs_` tokens are accepted. Pass the token unchanged, without whitespace or a `Bearer` prefix. Merging remains a separate operation.
 
 The example JSON files in `docs/examples/` are synthetic test data. Each audit collects fresh evidence. The same PRS workflow can use an independent verification provider without installing DSM.
 
