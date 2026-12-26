@@ -52,7 +52,7 @@ export const AUDIT_HANDOFF_USAGE =
 export const DAILY_USAGE = [
   "prs audit inventory --base-sha <sha> [--write] --json",
   "prs audit evidence (--issue <number>|--draft-file <path>) --file <handoff> --coverage <path> --base-sha <sha> [--publish] --json",
-  "prs audit update --file <handoff> --coverage <path> [--state-dir <private-directory>] [--prepare|--verify|--merge] --json",
+  "prs audit update --file <handoff> --coverage <path> [--state-dir <private-directory>] [--prepare|--verify|--review|--merge] --json",
 ];
 
 export function parseAuditCommandArgs(args: string[]): AuditCommandOptions {

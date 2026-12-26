@@ -8,6 +8,7 @@ import { discoverInventory } from "./update-inventory";
 import { git } from "./update-lifecycle-edits";
 import { githubProvider } from "./update-lifecycle-github";
 import { hash, planUpdates, requireProof, sha, type Policy } from "./update-lifecycle-plan";
+import { takeReviewCredentials } from "./update-review";
 import { executeLifecycle } from "./update-lifecycle-run";
 
 function externalState(cwd: string, root: string, repository: string) {
@@ -38,7 +39,7 @@ function externalState(cwd: string, root: string, repository: string) {
   return current;
 }
 
-export function runUpdateLifecycle(args: string[], cwd: string) {
+export function runUpdateLifecycle(args: string[], cwd: string, credentials = takeReviewCredentials()) {
   const { values, tokens } = parseArgs({
     args,
     tokens: true,
@@ -49,17 +50,18 @@ export function runUpdateLifecycle(args: string[], cwd: string) {
       json: { type: "boolean" },
       prepare: { type: "boolean" },
       verify: { type: "boolean" },
+      review: { type: "boolean" },
       merge: { type: "boolean" },
     },
   });
-  const modes = (["prepare", "verify", "merge"] as const).filter((mode) => values[mode]);
+  const modes = (["prepare", "verify", "review", "merge"] as const).filter((mode) => values[mode]);
   requireProof(
     values.file &&
       values.coverage &&
       modes.length <= 1 &&
       (!modes.length || values["state-dir"]) &&
       tokens.length === Object.keys(values).length,
-    "Expected --file HANDOFF --coverage COVERAGE [--state-dir PRIVATE_DIR --prepare|--verify|--merge] [--json]",
+    "Expected --file HANDOFF --coverage COVERAGE [--state-dir PRIVATE_DIR --prepare|--verify|--review|--merge] [--json]",
   );
   cwd = realpathSync(cwd);
   const handoffPath = resolve(cwd, values.file),
@@ -111,10 +113,23 @@ export function runUpdateLifecycle(args: string[], cwd: string) {
   const { updates, held } = plan;
   if (!modes.length) return { status: "preview", repository, baseSha, updates, held, gaps: validated.gaps };
   requireProof(policy.enabled && (modes[0] !== "merge" || policy.autoMerge), "Update operation disabled");
+  if (modes[0] === "review") {
+    const proposals = [...validated.held, ...validated.groups.flatMap((group) => group.updates)];
+    const affected = new Set(updates.map((edit) => edit.path));
+    requireProof(
+      credentials.repository === repository &&
+        held.every((item) => {
+          const proposal = proposals.find((edit) => edit.issueKey === item.issueKey);
+          return proposal && !affected.has(proposal.path);
+        }),
+      "Untrusted review repository or held update in a proposed lockfile",
+    );
+  }
   const origin = git(cwd, "remote", "get-url", "origin");
   requireProof(
-    ["https://github.com/" + repository, "git@github.com:" + repository].includes(origin.replace(/\.git$/, "")) &&
-      git(cwd, "remote", "get-url", "--push", "origin") === origin,
+    ["https://github.com/" + repository, "git@github.com:" + repository].includes(
+      origin.replace(/\.git$/, ""),
+    ) && git(cwd, "remote", "get-url", "--push", "origin") === origin,
     "Unexpected repository or write remote",
   );
   const state = externalState(cwd, values["state-dir"]!, repository);
@@ -127,7 +142,7 @@ export function runUpdateLifecycle(args: string[], cwd: string) {
         "Update evidence changed during preparation",
       );
     });
-    return executeLifecycle(modes[0], plan, state, provider);
+    return executeLifecycle(modes[0], plan, state, provider, credentials);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

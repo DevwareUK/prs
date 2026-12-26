@@ -100,6 +100,7 @@ export function githubProvider(
   return {
     confirm,
     issues: () => verifyIssues(plan, handoff, coverage, list),
+    reproduce: () => generateTree(cwd, temp, plan).tree,
     build() {
       // Git data requests use the configured project account for every write.
       // Objects remain unreachable until the create-only branch operation.

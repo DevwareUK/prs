@@ -7,12 +7,14 @@ import { appendMediaEvidenceSection } from "../media-evidence";
 import { validateReleaseCoverage } from "../release-coverage";
 import { validateUpdateHandoff } from "../update-handoff";
 import { inventoryReport } from "../update-inventory";
+import { takeReviewCredentials } from "../update-review";
 import { runUpdateLifecycle } from "../update-lifecycle";
 import { buildEvidence, publishEvidence } from "../update-evidence";
 import { requestGitHub } from "../github-client";
 import { parseAuditCommandArgs } from "./audit";
 
 export async function runAuditCommand(): Promise<void> {
+  const credentials = takeReviewCredentials();
   const repoRoot = getDefaultRepoRoot();
   const command = parseAuditCommandArgs(getCliArgs());
   if (command.action === "inventory") {
@@ -20,7 +22,7 @@ export async function runAuditCommand(): Promise<void> {
     return;
   }
   if (command.action === "update") {
-    console.log(JSON.stringify(runUpdateLifecycle(command.args, repoRoot), null, 2));
+    console.log(JSON.stringify(await runUpdateLifecycle(command.args, repoRoot, credentials), null, 2));
     return;
   }
   const artifactPath = isAbsolute(command.filePath) ? command.filePath : resolve(repoRoot, command.filePath);
