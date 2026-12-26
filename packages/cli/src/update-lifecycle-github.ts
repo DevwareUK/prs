@@ -186,8 +186,11 @@ export function githubProvider(
     },
     pull: (number) => identify(pr(number)),
     requestReview({ number }, reviewers) {
+      // Apps listen for prs-update-verification. GitHub only accepts collaborators here.
+      const humans = reviewers.filter((login) => !/\[bot\]$/i.test(login));
+      if (!humans.length) return;
       confirm();
-      api("pulls/" + number + "/requested_reviewers", "POST", { reviewers });
+      api("pulls/" + number + "/requested_reviewers", "POST", { reviewers: humans });
     },
     requestVerification({ number, head, tree }) {
       confirm();

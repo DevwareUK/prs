@@ -128,8 +128,10 @@ The default is a local preview. For a separately authorised write, add `--state-
 | Operation | Effect |
 | --- | --- |
 | `--prepare` | Reconcile project issues and open work. Generate compatible lock changes in a disposable checkout and open one PR. Unsupported changes remain held. |
-| `--verify` | Request independent review and send a `prs-update-verification` repository dispatch. The provider receives version, repository, PR number, base SHA, head SHA, tree and named checks. It can use any trusted implementation that reports those checks through the configured GitHub App. |
+| `--verify` | Request reviews from configured human collaborators and send one `prs-update-verification` repository dispatch for verification and App review. The provider receives version, repository, PR number, base SHA, head SHA, tree and named checks. |
 | `--merge` | With `autoMerge` enabled, require fresh evidence, strict protection, independent approval and named checks from one [verified attempt](#verification-provider-contract) on the exact head. Confirm the merged commit, its parents and tree on main. |
+
+GitHub App logins ending in `[bot]` stay in the approval policy and are omitted from GitHub's collaborator review requests. Configure a separate trusted review workflow to handle the same dispatch, review the candidate independently and submit a pull request approval on the exact head. A mixed list permits any listed independent reviewer to approve. To require a specific App, use only its login, for example `"reviewers": ["example-reviewer[bot]"]`. A missing or stale approval blocks the merge even when all checks pass.
 
 Same-line Composer and npm edits must preserve declarations and unrelated locked entries. Optional Docker image rules in `images` require an explicitly approved package, version and digest, a single matching Compose source and platform verification. Keep stateful changes and protocol transitions under manual review. Install the tools for the allowed ecosystems on the trusted runner. The updater does not implement its own reviewer or assume that a verification request succeeded.
 

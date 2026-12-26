@@ -7,7 +7,7 @@ import { runUpdateLifecycle } from "./update-lifecycle";
 import { hash } from "./update-lifecycle-plan";
 import { buildEvidence } from "./update-evidence";
 import { generateTree } from "./update-lifecycle-edits";
-import { verifyIssues } from "./update-lifecycle-github";
+import { githubProvider, verifyIssues } from "./update-lifecycle-github";
 
 const gh = vi.hoisted(() => vi.fn());
 vi.mock("./github-client", () => ({ createGitHubClient: () => ({ run: gh }) }));
@@ -27,7 +27,7 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function fixture(extra = false) {
+function fixture(extra = false, reviewers = ["alice"]) {
   const proposal = JSON.parse(readFileSync("docs/examples/update-handoff.json", "utf8"));
   const report = JSON.parse(readFileSync("docs/examples/update-coverage.json", "utf8"));
   const policy = {
@@ -42,7 +42,7 @@ function fixture(extra = false) {
     checkApp: "example-ci",
     verificationWorker: "example/worker@sha256:" + "d".repeat(64),
     verificationPolicy: "e".repeat(64),
-    reviewers: ["alice"],
+    reviewers,
     maxAgeSeconds: 86400,
     automaticUpdates: { patch: true, minor: true, major: false },
     exceptions: {},
@@ -140,8 +140,22 @@ it("matches one issue for a grouped update and detects missing or tampered evide
   comments.pop();
   expect(verify).toThrow(/Missing/);
 });
-it("edits the exact two locks in a disposable clone with no inherited write credentials", () => {
-  const { plan, args, comments, body, baseSha } = fixture();
+it.each([
+  { reviewers: ["alice", "bob"] },
+  { reviewers: ["alice", "reviewer[bot]", "bob"] },
+])("requests only human reviewers from GitHub for $reviewers", ({ reviewers }) => {
+  const { plan, handoff, coverage, baseSha } = fixture(false, reviewers);
+  const provider = githubProvider(cwd, tmp, plan, handoff, coverage, () => {});
+  gh.mockReturnValueOnce(JSON.stringify({ object: { sha: baseSha } })).mockReturnValueOnce("{}");
+  provider.requestReview({
+    repository, baseSha, head: "a".repeat(40), tree: "b".repeat(40), branch: "maintenance/daily",
+    number: 10, author: "robot",
+  }, reviewers);
+  expect(gh.mock.calls[1][0]).toContain("repos/example/commerce/pulls/10/requested_reviewers");
+  expect(JSON.parse(gh.mock.calls[1][2])).toEqual({ reviewers: ["alice", "bob"] });
+});
+it("edits just two locks without inherited credentials and dispatches once for App-only review", () => {
+  const { plan, args, comments, body, baseSha } = fixture(false, ["reviewer[bot]"]);
   expect(runUpdateLifecycle(args, cwd)).toMatchObject({ status: "preview", updates: plan.updates });
   vi.stubEnv("PATH", tmp + ":" + process.env.PATH);
   vi.stubEnv("GH_TOKEN", "must-not-be-inherited");
@@ -235,9 +249,6 @@ it("edits the exact two locks in a disposable clone with no inherited write cred
         return json(argv[3].includes("state=closed") ? [] : [opened ? [pr] : []]);
       case "pulls/10":
         return json(pr);
-      case "pulls/10/requested_reviewers":
-        expect(data.reviewers).toEqual(["alice"]);
-        return json({});
       case "dispatches":
         expect(data).toEqual({
           event_type: "prs-update-verification",
@@ -255,7 +266,7 @@ it("edits the exact two locks in a disposable clone with no inherited write cred
       case "commits/" + head + "/check-runs":
         return json({ total_count: checks.length, check_runs: checks });
       case "pulls/10/reviews":
-        return json([[{ state: "APPROVED", submitted_at: now, user: { login: "alice" }, commit_id: head }]]);
+        return json([[{ state: "APPROVED", submitted_at: now, user: { login: "reviewer[bot]" }, commit_id: head }]]);
       case "branches/main/protection/required_status_checks":
         return json({ strict: true, contexts: plan.policy.requiredChecks });
       case "graphql":
@@ -263,6 +274,7 @@ it("edits the exact two locks in a disposable clone with no inherited write cred
           data: {
             repository: {
               pullRequest: {
+                reviewDecision: null,
                 reviewThreads: {
                   pageInfo: { hasNextPage: false },
                   nodes: [],
@@ -293,7 +305,6 @@ it("edits the exact two locks in a disposable clone with no inherited write cred
     "git/commits",
     "git/refs",
     "pulls",
-    "pulls/10/requested_reviewers",
     "dispatches",
     "pulls/10/merge",
   ]);
