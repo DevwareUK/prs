@@ -50,11 +50,11 @@ afterEach(() => {
   rmSync(state, { recursive: true, force: true });
 });
 
-function plan() {
+function plan(reviewers = policy.reviewers) {
   const validated = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
-  return planUpdates(policy, inventory, inventory, validated, hash(handoff));
+  return planUpdates({ ...policy, reviewers }, inventory, inventory, validated, hash(handoff));
 }
-function fixture() {
+function fixture(reviewers = policy.reviewers) {
   const candidate = { repository, baseSha, head, tree, branch, number: 13, author: "robot" };
   const live = {
     ...candidate,
@@ -99,7 +99,8 @@ function fixture() {
     }),
     landed: vi.fn(() => (merged ? { sha: landed, tree, baseSha, head } : null)),
   };
-  const run = (mode: "prepare" | "verify" | "merge") => executeLifecycle(mode, plan(), state, provider);
+  const run = (mode: "prepare" | "verify" | "merge") =>
+    executeLifecycle(mode, plan(reviewers), state, provider);
   return { provider, run, live };
 }
 
@@ -121,6 +122,26 @@ it("prepares a single PR, requests independent review and verifies one normal me
   ])
     expect(call).toHaveBeenCalledOnce();
 });
+it("keeps App-only merges blocked until the configured App approves the verified head", () => {
+  const { run, provider, live } = fixture(["reviewer[bot]"]);
+  run("prepare");
+  run("verify");
+  const [approval] = live.reviews;
+  for (const reviews of [
+    [],
+    [approval],
+    [{ ...approval, user: { login: "other[bot]" } }],
+    [{ ...approval, user: { login: "reviewer[bot]" }, commit_id: baseSha }],
+  ]) {
+    live.reviews = reviews;
+    expect(() => run("merge")).toThrow(/independent exact-head approval/);
+  }
+  live.reviews = [{ ...approval, user: { login: "reviewer[bot]" } }];
+  live.checks.pop();
+  expect(() => run("merge")).toThrow(/Missing trusted current check/);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
 it("requires immutable worker and policy pins only for automatic merging", () => {
   for (const change of [
     { verificationWorker: undefined },
