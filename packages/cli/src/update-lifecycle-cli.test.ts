@@ -40,6 +40,8 @@ function fixture(extra = false) {
     releasePath: "site",
     requiredChecks: ["security", "remote-verification"],
     checkApp: "example-ci",
+    verificationWorker: "example/worker@sha256:" + "d".repeat(64),
+    verificationPolicy: "e".repeat(64),
     reviewers: ["alice"],
     maxAgeSeconds: 86400,
     automaticUpdates: { patch: true, minor: true, major: false },
@@ -181,9 +183,18 @@ it("edits the exact two locks in a disposable clone with no inherited write cred
   const changes: string[] = [];
   let ref = false,
     opened = false;
+  const digest = hash(JSON.stringify({
+    baseSha, head, tree,
+    worker: plan.policy.verificationWorker,
+    policy: plan.policy.verificationPolicy,
+    repository,
+    issuer: plan.policy.checkApp,
+    checks: [...plan.policy.requiredChecks].sort(),
+  }));
   const checks = plan.policy.requiredChecks.map((name) => ({
     name,
     head_sha: head,
+    external_id: digest + ":12345678-1234-4234-8234-123456789abc",
     status: "completed",
     app: { slug: plan.policy.checkApp },
     conclusion: "success",
