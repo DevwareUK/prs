@@ -18,3 +18,7 @@ description: Use when reproducing and implementing one approved repair from a bu
 This covers issue drafts, linked-set manifests, specifications, plans, working notes, and completion evidence. They are raw workflow artifacts and stay local. Never stage or commit them, and never create another repository-local scratch root such as `.prs-work`.
 
 Keep lightweight records separate from disposable payloads. Put temporary source copies, dependency installations and build outputs under `.prs/runs/<run>/scratch/`, and record their exact ownership when creating them. Local-only storage is not permanent retention: use the Completion cleanup contract in `prs-finish`. Do not copy whole databases, media trees or backup generations into run records by default; follow the project backup policy when recovery data is actually required.
+
+## Optional independent review
+
+Use the same target including severity, area and evidenceDigest from the regression packet for verification, review and merge. Run `prs bug review` only with a separate protected application qualification. A read-only `prs bug merge` preview is not authority to execute. Only a separately granted low-risk merge may use --execute. Never substitute a dependency review.
