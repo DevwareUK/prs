@@ -257,3 +257,5 @@ The focused parity command validates the identical Codex, Claude Code, and GitHu
 Use `prs bug validate --file observation.json --json` in a GitHub checkout to validate a [manual report or monitor record](docs/cli-reference.md#bug-reports) offline. Validation confers no write permissions.
 
 Preview an explicit policy fixture with `prs bug policy --file case.json --json`. See [bug policy](docs/setup-configuration.md#bug-policy).
+
+Use `prs-bug-audit` and `prs bug audit --file observation.json --json` for read-only GitHub triage. Explicit authority is required for publication.

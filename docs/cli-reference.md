@@ -271,3 +271,5 @@ For a monitor change source to `monitor`, optionally omit issue and include the 
 The same command checks the strict version 1 handoff envelope containing observation, issue, specDigest, planDigest and evidenceDigest. Digests are lowercase SHA-256 of UTF-8 managed Markdown (LF, trimmed, without markers) or compact JSON of the schema-parsed observation in schema field order. A valid shape does not prove freshness, issue state, evidence integrity or authority. Unknown coverage prevents a repair handoff. Errors exit nonzero without echoing data.
 
 `prs bug policy --file case.json --json` previews {policy, grant, observation, diff} offline. Diff rows contain path and status (added, modified, renamed, mode or deleted). Renames also require previousPath. This fixture command never authorises a write.
+
+`prs bug audit --file observation.json --json` checks current main, all issue pages and matching work. Use a verified issue number for a human report or a reviewed fingerprint marker for an automated one. Only reuse yields a handoff. Create and refine are proposals. Follow the prs-bug-audit skill for semantic duplicates, separate approval and comment readback.
