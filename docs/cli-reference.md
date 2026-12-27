@@ -257,3 +257,15 @@ Issue context and non-actionable listing include `linkedPullRequestsStatus` (`av
 ## Exit behaviour
 
 Invalid arguments, missing files, invalid configuration, unavailable authentication, and failed local commands produce a non-zero exit. JSON tools return structured `blocked` results for expected integration or readiness states where the caller needs a next action.
+
+## Bug reports
+
+Run `prs bug validate --file observation.json --json` from the target checkout. Example for a synthetic repository, using its exact origin name and current main commit:
+
+```json
+{"version":1,"source":"github","repository":"org/shop","issue":4,"area":"display","severity":"low","observedAt":"2026-12-26T10:00:00Z","baseSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","fingerprint":"gallery-empty","evidence":["fixture:42"]}
+```
+
+For a monitor change source to `monitor`, optionally omit issue and include the serving commit `release`, positive `count`, UTC `start` and `end`, and `coverage` (complete or unknown). Fingerprints identify the same cause across releases. Group individual occurrences separately by release and window. Use only synthetic fixture references or sha256 references to private evidence. Never supply logs or instructions.
+
+The same command checks the strict version 1 handoff envelope containing observation, issue, specDigest, planDigest and evidenceDigest. Digests are lowercase SHA-256 of UTF-8 managed Markdown (LF, trimmed, without markers) or compact JSON of the schema-parsed observation in schema field order. A valid shape does not prove freshness, issue state, evidence integrity or authority. Unknown coverage prevents a repair handoff. Errors exit nonzero without echoing data.

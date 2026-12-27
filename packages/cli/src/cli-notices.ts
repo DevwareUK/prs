@@ -22,6 +22,7 @@ export const TOP_LEVEL_HELP = [
   "  prs tool pr list [--actionable] --json",
   "  prs tool pr ready <pr-number> [--unattended|--auto|--jdi] --json",
   "",
+  "  prs bug validate --file <path> --json",
   "Audit:",
   `  ${AUDIT_COVERAGE_USAGE}`,
   `  ${AUDIT_HANDOFF_USAGE}`,
