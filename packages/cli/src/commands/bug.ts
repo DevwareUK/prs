@@ -1,3 +1,4 @@
+import { selectBug } from "../bug-selection";
 import { auditLive } from "../bug-audit";
 import { evaluateBugPolicy } from "../bug-policy";
 import { readFileSync } from "node:fs";
@@ -19,6 +20,13 @@ export function runBug(args: string[], cwd: string) {
     tokens: true,
     options: {
       file: { type: "string" },
+      ...(phase === "select"
+        ? {
+            claim: { type: "boolean" as const },
+            grant: { type: "string" as const },
+            "state-dir": { type: "string" as const },
+          }
+        : {}),
       json: { type: "boolean" },
     },
   });
@@ -32,6 +40,14 @@ export function runBug(args: string[], cwd: string) {
   }
   const { owner, repo } = parseGitHubRepoFromRemote(cwd);
   const repository = owner + "/" + repo;
+  if (phase === "select") {
+    const state = values["state-dir"],
+      grant = values.grant;
+    if (values.claim && typeof state === "string" && typeof grant === "string")
+      return selectBug(cwd, repository, input, { state, grant });
+    if (values.claim || state || grant) throw Error("Claim requires grant and state directory");
+    return selectBug(cwd, repository, input);
+  }
   if (phase === "audit") return auditLive(cwd, decodeObservation(input, repository));
   if (phase === "policy") {
     if (input?.policy?.repository !== repository) throw Error("Repository mismatch");

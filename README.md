@@ -259,3 +259,5 @@ Use `prs bug validate --file observation.json --json` in a GitHub checkout to va
 Preview an explicit policy fixture with `prs bug policy --file case.json --json`. See [bug policy](docs/setup-configuration.md#bug-policy).
 
 Use `prs-bug-audit` and `prs bug audit --file observation.json --json` for read-only GitHub triage. Explicit authority is required for publication.
+
+Select a qualifying repair with `prs bug select --file candidates.json --json`. Claiming work requires a separate grant and private journal.

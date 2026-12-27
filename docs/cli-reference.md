@@ -273,3 +273,9 @@ The same command checks the strict version 1 handoff envelope containing observa
 `prs bug policy --file case.json --json` previews {policy, grant, observation, diff} offline. Diff rows contain path and status (added, modified, renamed, mode or deleted). Renames also require previousPath. This fixture command never authorises a write.
 
 `prs bug audit --file observation.json --json` checks current main, all issue pages and matching work. Use a verified issue number for a human report or a reviewed fingerprint marker for an automated one. Only reuse yields a handoff. Create and refine are proposals. Follow the prs-bug-audit skill for semantic duplicates, separate approval and comment readback.
+
+### Selecting a repair
+
+Use `prs bug select --file candidates.json --json` with an array of {handoff, paths, confirmedAt}. Paths are the proposed change scope, confirmedAt is a UTC timestamp. Fetch origin/main first. The preview checks eligibility and live GitHub state without reserving capacity. An operator may add `--claim --grant FILE --state-dir DIR` with an issue-specific prepare grant. Use one persistent external state directory for all project workers, mode 0700 and owned files mode 0600. Never let candidate code write there.
+
+A claim consumes capacity even if work later fails. Do not retry a lost write by choosing another attempt. Read the original claim, branch, PR, disposition and logs first. A retained lock needs operator reconciliation. After proving the attempt terminal, the operator may place a private sibling file named after the claim plus `.resolved` recording the verified outcome. Retain the claim for quota accounting.
