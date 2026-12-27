@@ -1,4 +1,5 @@
-import {reviewBug,mergeBug} from "../bug-merge";
+import { outcomeBug } from "../bug-outcome";
+import { reviewBug, mergeBug } from "../bug-merge";
 import { candidateBug } from "../bug-candidate";
 import { verifyBug } from "../bug-verification";
 import { selectBug } from "../bug-selection";
@@ -18,6 +19,7 @@ export function decodeObservation(value: unknown, repository: string) {
 
 export function runBug(args: string[], cwd: string) {
   const [phase, ...flags] = args;
+  if (phase === "outcome") return outcomeBug(flags, cwd);
   if (phase === "prepare") return candidateBug(flags, cwd);
   if (phase === "review") return reviewBug(flags, cwd);
   if (phase === "merge") return mergeBug(flags, cwd);
