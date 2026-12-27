@@ -1,5 +1,5 @@
 import { bugDigest } from "@prs/contracts";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as same, parseArgs } from "node:util";
 import { closingReference, reconcilePull } from "./bug-candidate";
@@ -57,20 +57,63 @@ function journal(cwd: string, state: string, digest: string) {
     write: (phase: string, data: object) => write(prefix + phase, data),
     // The single-issue publisher requires exclusive creation of this very same .push
     // file and an exact match on resume. Reserve *all* members before the batch push.
-    members(batch: Batch, reserve = false) {
+    members(batch: Batch, mode: "read" | "preflight" | "reserve" = "read") {
       const intent = { batch: digest };
       const pending: string[] = [];
       for (const { attempt, issue } of batch.members) {
         const name = attempt + ".push";
         requireProof(!has(attempt + ".open") && !has(attempt + ".published"), "Individual PR exists for #" + issue);
-        if (reserve && !has(name)) pending.push(name);
-        else requireProof(same(read(name), intent), "Repair claim already consumed for #" + issue);
+        if (mode === "read") requireProof(same(read(name), intent), "Repair claim already consumed for #" + issue);
+        else {
+          requireProof(!has(name), "Repair claim already consumed for #" + issue);
+          if (mode === "reserve") pending.push(name);
+        }
       }
       // Check for known conflicts before consuming any new claim. Acquire in stable
       // order so concurrent publishers of the same set compete for the same file.
       for (const name of pending.sort()) write(name, intent);
     },
   };
+}
+
+// Keep an append-only sequence. Every competing publisher must exclusively create
+// the same next file, even when the proposed batches have no claims in common.
+function dailyReservation(cwd: string, state: string, batch: Batch, api: ReturnType<typeof bugGitHub>, reserve = false) {
+  const { repository, day } = batch;
+  const prefix = "batch-day." + hash(repository.toLowerCase()) + "." + day + ".";
+  const count = readdirSync(state).filter(name => name.startsWith(prefix)).length;
+  for (let i = 0; i < count; i++) {
+    const previous: Batch = readPrivate(cwd, join(state, prefix + i));
+    if (previous.digest === batch.digest) {
+      requireProof(!reserve && i === count - 1 && same(previous, batch), "Partial or superseded daily batch");
+      return;
+    }
+    requireProof(previous.repository === repository && previous.day === day,
+      "Conflicting daily batch reservation");
+    const records = journal(cwd, state, previous.digest);
+    requireProof(records.has("published"), "Reconcile the pending daily batch");
+    const { number, ...published } = records.read("published");
+    const intent = records.read("open");
+    requireProof(Number.isSafeInteger(number) && number > 0 && same(published, previous) &&
+      same(intent.batch, previous) && same(intent, records.read("push")), "Inconsistent daily batch receipts");
+    records.members(previous);
+    const pr = api("pulls/" + number);
+    requireProof(pr.number === number && pr.state === "closed" && pr.merged === false && pr.merged_at === null &&
+      pr.head?.repo?.full_name === repository && pr.head.ref === previous.branch && pr.head.sha === previous.head &&
+      pr.base?.repo?.full_name === repository && pr.base.ref === "main" && pr.base.sha === previous.baseSha &&
+      pr.user?.login === previous.author && pr.title === intent.publication.title && pr.body === intent.publication.body,
+      "Previous daily batch must be confirmed closed without merge");
+    for (const { issue, attempt, claimDigest } of previous.members) {
+      const path = join(state, "repair." + hash(repository) + "." + attempt + ".claim");
+      const claim = readPrivate(cwd, path);
+      requireProof(claim.repository === repository && claim.day === day && claim.issue === issue &&
+        claim.attempt === attempt && hash(JSON.stringify(claim)) === claimDigest &&
+        existsSync(path + ".resolved") && readPrivate(cwd, path + ".resolved").attempt === attempt &&
+        batch.members.every(member => member.attempt !== attempt), "Unresolved prior claim for #" + issue);
+    }
+  }
+  requireProof(reserve, "Missing daily batch reservation");
+  writeIntent(cwd, state, prefix + count, batch);
 }
 
 export async function batchBug(args: string[], cwd: string) {
@@ -114,6 +157,7 @@ export async function batchBug(args: string[], cwd: string) {
       "Batch grant or packet changed");
   };
   const pushed = () => {
+    dailyReservation(cwd, state, batch, api);
     records.members(batch);
     requireProof(same(records.read("push"), intent) && api("git/ref/heads/" + branch).object.sha === head,
       "Batch push intent or branch changed");
@@ -135,7 +179,10 @@ export async function batchBug(args: string[], cwd: string) {
     requireProof(!git(cwd, "ls-remote", "origin", ref), "Batch branch already exists");
     requireProof(same(await compose(), composition), "Batch composition changed");
     current();
-    records.members(batch, true);
+    records.members(batch, "preflight");
+    dailyReservation(cwd, state, batch, api, true);
+    current();
+    records.members(batch, "reserve");
     records.write("push", intent);
     git(cwd, "push", "--no-follow-tags", "--force-with-lease=" + ref + ":", "origin", head + ":" + ref);
   }
@@ -163,7 +210,9 @@ export function verifyBugBatch(args: string[], cwd: string) {
   records.members(batch);
   checkRepairOrigin(cwd, batch.repository);
   const { pins } = batchPolicy(cwd, batch);
-  const { live, pr } = liveRepair(target, bugGitHub(cwd, batch.repository));
+  const api = bugGitHub(cwd, batch.repository);
+  dailyReservation(cwd, state, batch, api);
+  const { live, pr } = liveRepair(target, api);
   requireProof(reconcilePull([pr], batch, intent.publication) === number, "Batch publication changed");
   return { status: "verified", target, attempt: verifyCandidateChecks(target, pins, live) };
 }

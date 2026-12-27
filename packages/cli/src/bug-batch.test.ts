@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runBug } from "./commands/bug";
+import { hash } from "./update-lifecycle-plan";
 import { verificationDigest } from "./pr-verification";
 
 const io = vi.hoisted(() => ({
@@ -22,8 +23,11 @@ const policy = {
     verificationWorker: "worker@sha256:" + "e".repeat(64), verificationPolicy: "d".repeat(64),
   },
 };
+const claim = (issue: number) => ({
+  issue, repository, day, attempt: "00000000-0000-4000-8000-00000000000" + issue,
+});
 const members = [1, 2].map(issue => ({
-  issue, attempt: "00000000-0000-4000-8000-00000000000" + issue,
+  issue, attempt: claim(issue).attempt, claimDigest: hash(JSON.stringify(claim(issue))),
   commit: issue === 2 ? head : "f".repeat(40), evidenceDigest: String(issue).repeat(64),
 }));
 const composition = { version: 1, repository, day, baseSha, head, tree, members, digest: "7".repeat(64) };
@@ -49,7 +53,7 @@ function fixture() {
   io.policy.mockReturnValue(policy);
   const repo = { full_name: repository };
   const pull = {
-    number, title: "", body: "", draft: false, state: "open", user: { login: author },
+    number, title: "", body: "", draft: false, state: "open", merged: false, merged_at: null, user: { login: author },
     base: { ref: "main", sha: baseSha, repo }, head: { ref: "", sha: head, repo },
   };
   const remote = { origin: repository, tip: baseSha, branch: "", tree, pulls: [] as typeof pull[], lost: "", pushes: 0, posts: 0 };
@@ -227,6 +231,7 @@ test("publication stops on a changed main or withdrawn grant", async () => {
   await approve();
   remote.tip = head;
   await expect(batch(true)).rejects.toThrow();
+  expect(readdirSync(dir).some(name => name.startsWith("batch-day."))).toBe(false);
   remote.tip = baseSha;
   io.compose.mockImplementation(async () => {
     put("grant", { version: 1, grants });
@@ -234,6 +239,7 @@ test("publication stops on a changed main or withdrawn grant", async () => {
   });
   await expect(batch(true)).rejects.toThrow();
   expect(remote.pushes).toBe(0);
+  expect(readdirSync(dir).some(name => name.startsWith("batch-day."))).toBe(false);
 });
 
 test("batch workflows require an enabled PR-only policy", async () => {
@@ -259,4 +265,101 @@ test("incomplete intents, changed publication or multiple matching PRs never rep
   remote.pulls = [];
   await expect(batch(true)).rejects.toThrow();
   expect(remote).toMatchObject({ pushes: 1, posts: 1 });
+});
+
+async function dailyFixture() {
+  const { remote, pull } = fixture();
+  for (const { attempt, issue } of members)
+    put("repair." + hash(repository) + "." + attempt + ".claim", claim(issue));
+  const resolve = (index: number, attempt = members[index].attempt) =>
+    put("repair." + hash(repository) + "." + members[index].attempt + ".claim.resolved", { attempt });
+  const other = { ...composition, digest: "9".repeat(64), members: [
+    { ...members[1], issue: 3, attempt: claim(3).attempt, claimDigest: hash(JSON.stringify(claim(3))) },
+  ] };
+  const choose = (_cwd: string, _state: string, input: typeof packets) =>
+    input[0].attempt === claim(3).attempt ? other : composition;
+  io.compose.mockImplementation(choose);
+  io.local.mockImplementation(choose);
+  const git = io.git.getMockImplementation()!;
+  io.git.mockImplementation((cwd: string, op: string, ...args: string[]) =>
+    op === "ls-remote" && args[1] !== "refs/heads/" + remote.branch ? "" : git(cwd, op, ...args));
+  const api = io.api.getMockImplementation()!;
+  const history = new Map<number, typeof pull>();
+  io.api.mockImplementation((argv: string[], reason: string, input?: string) => {
+    const path = argv[3].replace("repos/" + repository + "/", "");
+    if (path.startsWith("pulls?state=all&head=")) {
+      const branch = decodeURIComponent(path.split("head=")[1]).split(":")[1];
+      return JSON.stringify([...history.values()].filter(pr => pr.head.ref === branch));
+    }
+    if (path.startsWith("pulls/")) return JSON.stringify(history.get(Number(path.split("/")[1])));
+    if (path === "pulls" && argv.includes("POST")) {
+      pull.number = number + history.size;
+      const result = api(argv, reason, input);
+      history.set(pull.number, JSON.parse(result));
+      return result;
+    }
+    return api(argv, reason, input);
+  });
+  await approve();
+  const file = put("other-manifest", { version: 1, packets: [{ attempt: claim(3).attempt }], publication });
+  const otherGrant = { version: 1, grants: [{ ...grants[0], issue: 3 }] };
+  const grant = put("other-grant", otherGrant);
+  const otherBatch = (publish = true) => call("batch", "--file", file, "--grant", grant, ...(publish ? ["--publish"] : []));
+  const preview = await otherBatch(false);
+  if (!("digest" in preview)) throw Error("Missing competing batch");
+  put("other-grant", { ...otherGrant, approval: { digest: preview.digest, reviewer: "reviewer" } });
+  return { remote, history, resolve, otherBatch };
+}
+
+test("disjoint batches racing on one policy day cannot push competing branches", async () => {
+  const { remote, otherBatch } = await dailyFixture();
+  const results = await Promise.allSettled([batch(true), otherBatch()]);
+  expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+  expect(remote).toMatchObject({ pushes: 1, posts: 1 });
+});
+test("an uncertain push holds the entire day, even for an unrelated approved batch", async () => {
+  const { remote, otherBatch } = await dailyFixture();
+  remote.lost = "push";
+  await expect(batch(true)).rejects.toThrow("lost push");
+  remote.lost = "";
+  await expect(otherBatch()).rejects.toThrow();
+  expect(remote).toMatchObject({ pushes: 1, posts: 0 });
+  expect(await batch(true)).toMatchObject({ status: "published" });
+});
+test("only a proven unmerged closure and reconciliation of every claim release the day for a fresh batch", async () => {
+  const { remote, history, resolve, otherBatch } = await dailyFixture();
+  await batch(true);
+  const old = history.get(number)!;
+  await expect(otherBatch()).rejects.toThrow();
+  old.state = "closed";
+  resolve(0);
+  await expect(otherBatch()).rejects.toThrow();
+  resolve(1, members[0].attempt);
+  await expect(otherBatch()).rejects.toThrow();
+  resolve(1);
+  for (const [obj, key, value] of [
+    [old, "state", "open"], [old, "merged", true], [old, "merged_at", "2026-01-01T12:00:00Z"],
+    [old, "number", number + 1], [old.user, "login", "someone-else"], [old.head, "sha", baseSha],
+    [old.head, "repo", { full_name: "fork/demo" }], [old.base, "ref", "release"],
+  ] as const) {
+    const prior = Reflect.get(obj, key);
+    Reflect.set(obj, key, value);
+    await expect(otherBatch()).rejects.toThrow();
+    Reflect.set(obj, key, prior);
+  }
+  expect(remote).toMatchObject({ pushes: 1, posts: 1 });
+  expect(await otherBatch()).toMatchObject({ status: "published", target: { number: number + 1 } });
+  expect(await otherBatch()).toMatchObject({ status: "reconciled" });
+  await expect(batch(true)).rejects.toThrow();
+  expect(remote).toMatchObject({ pushes: 2, posts: 2 });
+});
+
+
+test("an interrupted daily reservation without a push intent needs operator reconciliation", async () => {
+  const { remote, otherBatch } = await dailyFixture();
+  const { digest, branch } = await approve();
+  put("batch-day." + hash(repository) + "." + day + ".0", { ...composition, author, digest, branch });
+  await expect(batch(true)).rejects.toThrow();
+  await expect(otherBatch()).rejects.toThrow();
+  expect(remote).toMatchObject({ pushes: 0, posts: 0 });
 });
