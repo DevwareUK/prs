@@ -265,3 +265,5 @@ Use `prs-bug-audit` and `prs bug audit --file observation.json --json` for read-
 Select a qualifying repair with `prs bug select --file candidates.json --json`. Claiming work requires a separate grant and private journal.
 
 Use [prs bug verify](docs/bug-verification.md) to request or inspect protected checks for a single repair PR independently from dependency updates.
+
+Use `prs-bug-fix` and [prs bug prepare](docs/cli-reference.md#preparing-a-repair) to check regression evidence and open a non-closing PR for human review.

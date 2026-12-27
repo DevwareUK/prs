@@ -1,0 +1,20 @@
+---
+name: prs-bug-fix
+description: Use when reproducing and implementing one approved repair from a bug audit.
+---
+
+# Prepare one tested repair
+
+1. Use `prs bug select` with a trusted policy and a scoped grant. Reconcile any held attempt with its original branch and PR. Inspect `prs tool issue context`, obtain the approved managed pair and confirm there is no human assignee, competing work or ambiguous cause. Keep this check read-only until publication to avoid claiming the issue twice.
+2. Follow the isolation and verification steps in prs-issue and prs-finish. Use an isolated base checkout with no credentials or production access. Add a focused failing assertion. Apply only the test change to a fresh base snapshot, then apply the minimal repair to a second snapshot with identical tests. Use the trusted profile to compare test bytes, assertion inventory, expected failure and success. Reject setup failures, skipped assertions, hidden exceptions, weakened coverage, scope expansion and unrelated changes. Stop if isolation or reproduction fails.
+3. Commit the reviewed change with a non-closing reference. Export only Git objects to a separate trusted checkout. The protected worker writes the regression packet outside both checkouts. Run `prs bug prepare` without publication first. Compare the evidence and entire diff. Only under the separate scoped grant add --publish. Use the returned branch and PR instead of opening a second PR. Check the non-closing reference on the issue timeline. Follow project PR copy requirements before review.
+4. Build the verification target from the returned target plus PR number and verified GitHub author. Use `prs bug verify` with its own grant. Hold missing or failed verification on the same PR. Leave merging to human review unless separately qualified and authorised. Never touch production or dispatch a deployment.
+
+## Local artifacts
+
+
+`.prs/runs/<task-specific-run>/` is the only repository-local root for generated workflow artifacts. Use a run directory returned by `prs` when available; otherwise create a task-specific directory beneath `.prs/runs`.
+
+This covers issue drafts, linked-set manifests, specifications, plans, working notes, and completion evidence. They are raw workflow artifacts and stay local. Never stage or commit them, and never create another repository-local scratch root such as `.prs-work`.
+
+Keep lightweight records separate from disposable payloads. Put temporary source copies, dependency installations and build outputs under `.prs/runs/<run>/scratch/`, and record their exact ownership when creating them. Local-only storage is not permanent retention: use the Completion cleanup contract in `prs-finish`. Do not copy whole databases, media trees or backup generations into run records by default; follow the project backup policy when recovery data is actually required.

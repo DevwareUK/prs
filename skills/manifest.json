@@ -40,6 +40,11 @@
       "name": "prs-bug-audit",
       "source": "skills/prs-bug-audit/SKILL.md",
       "phases": ["create", "refine", "plan", "verify"]
+    },
+    {
+      "name": "prs-bug-fix",
+      "source": "skills/prs-bug-fix/SKILL.md",
+      "phases": ["implement", "verify", "finalize", "open-pr", "validate"]
     }
   ]
 }
