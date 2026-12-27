@@ -8,3 +8,4 @@ export * from "./token-usage";
 export * from "./release-coverage";
 export * from "./update-handoff";
 export * from "./bug-handoff";
+export * from "./bug-policy";

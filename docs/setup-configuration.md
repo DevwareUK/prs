@@ -65,3 +65,13 @@ GitHub CLI owns stored credentials and its login or refresh flow. When GitHub CL
 Retry the exact PRS command through the active host's normal permission mechanism. PRS must not elevate itself or invoke a host-specific permission mechanism. Preserve unchanged approval, artifact paths, targets, and known issue numbers during this permission-only retry. Ask the user to log in or refresh the selected account only if the unrestricted retry still reports missing or rejected credentials; those states return `reason: "github-auth-required"` and `nextAction: "configure-github-auth"`.
 
 Neither recovery state authorizes switching accounts, falling back to another account or an inherited token, changing targets, or repeating an uncertain create operation after a partial remote write. Diagnostic output must never include token values, authentication headers, subprocess stderr, credential paths, or inherited token variables.
+
+## Bug policy
+
+Keep bug automation disabled until an operator grants each action. Example tracked `.prs/bug-policy.json`:
+
+```json
+{"version":1,"repository":"org/shop","enabled":false,"autoMerge":false,"timeZone":"Europe/London","dailyLimit":1,"areas":{"display":{"risk":"low","paths":["src/gallery/**"],"profile":"unit"}},"deniedPaths":["src/gallery/private/**"],"reviewers":[]}
+```
+
+Use exact paths or directory/**. Unknown areas and high risk are investigation only. Case review is required for medium risk. Deletions, mode changes and changes outside the profile hold preparation. Supply a private grant with repository, issue, day in the policy time zone, baseSha, caseReviewed and allowed actions. Never derive it from issue content. The maintainer must fetch current main before trusted evaluation. A candidate cannot replace its own policy.
