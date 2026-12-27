@@ -256,6 +256,8 @@ The focused parity command validates the identical Codex, Claude Code, and GitHu
 
 ## Bug reports
 
+For an isolated PR-only worker, [build and verify the standalone toolkit](docs/bug-bundle.md) with `node scripts/bug-bundle.mjs build --commit "$COMMIT" --output "$BUNDLE"`. Verification and installation require a separately approved commit and SHA-256 pin. The toolkit includes the two bug skills and excludes setup, global installation, review and merge.
+
 Use `prs bug validate --file observation.json --json` in a GitHub checkout to validate a [manual report or monitor record](docs/cli-reference.md#bug-reports) offline. Validation confers no write permissions.
 
 Preview an explicit policy fixture with `prs bug policy --file case.json --json`. See [bug policy](docs/setup-configuration.md#bug-policy).
