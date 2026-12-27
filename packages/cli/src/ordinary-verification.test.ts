@@ -77,7 +77,7 @@ function fixture() {
     id: 23,
     display_title: "prs-verify-7-" + base + "-" + head,
     event: "pull_request_target",
-    head_sha: base,
+    head_sha: head,
     path: ".github/workflows/ordinary.yml",
     created_at: iso,
     status: "completed",
@@ -169,6 +169,17 @@ describe("ordinary PR trigger", () => {
     expect(await t.run()).toBe("requested");
     t.receipt.conclusion = "skipped";
     expect(await t.run()).toBe("dispatched");
+  });
+  it("ignores a receipt for a different PR head, base or workflow", async () => {
+    for (const change of [
+      { head_sha: base },
+      { display_title: "prs-verify-7-" + tree + "-" + head },
+      { path: ".github/workflows/other.yml" },
+    ]) {
+      const t = fixture();
+      t.runs.push({ ...t.history, ...change });
+      expect(await t.run()).toBe("dispatched");
+    }
   });
   it("never trusts the wrong event or a candidate checkout", async () => {
     const t = fixture();
