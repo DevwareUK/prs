@@ -266,7 +266,7 @@ Select a qualifying repair with `prs bug select --file candidates.json --json`. 
 
 Use [prs bug verify](docs/bug-verification.md) to request or inspect protected checks for a single repair PR independently from dependency updates.
 
-Use `prs-bug-fix` and [prs bug prepare](docs/cli-reference.md#preparing-a-repair) to check regression evidence and open a non-closing PR for human review.
+Use `prs-bug-fix` and [prs bug prepare](docs/bug-publication.md) to check regression evidence and open a non-closing PR for human review.
 
 Use [prs bug review and prs bug merge](docs/bug-merge.md) for independently qualified changes. Automatic merging is disabled by default.
 

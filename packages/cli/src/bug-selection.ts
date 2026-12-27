@@ -1,5 +1,6 @@
 import { BugHandoffV1, BugGrant, type BugHandoff } from "@prs/contracts";
 import { isDeepStrictEqual } from "node:util";
+import { git } from "./update-lifecycle-edits";
 import { auditLive } from "./bug-audit";
 import { readBugPolicy, evaluateBugPolicy, policyDay } from "./bug-policy";
 import { claimBug, readPrivate } from "./bug-journal";
@@ -37,9 +38,13 @@ export async function selectBug(
       throw Error("Invalid candidate");
     return { handoff: parsed, paths, confirmedAt };
   });
+  const tip = git(cwd, "rev-parse", "refs/remotes/origin/main");
   for (const row of rankBugs(candidates)) {
     const { handoff, paths } = row;
     const { observation: o, issue } = handoff;
+    if (o.baseSha !== tip) continue;
+    const binding = hash(JSON.stringify(handoff));
+    if (grant && grant.handoffDigest !== binding) continue;
     const policy = readBugPolicy(cwd, o.baseSha, repository);
     const day = policyDay(now, policy.timeZone);
     const scope = grant ?? {
@@ -56,15 +61,25 @@ export async function selectBug(
     const live = await auditLive(cwd, o);
     if (!("handoff" in live) || !isDeepStrictEqual(live.handoff, handoff)) continue;
     if (!claim) return { status: "selected", issue, profile: decision.profile };
-    if (policyDay(new Date(), policy.timeZone) !== day) break;
-    return claimBug(cwd, claim.state, {
+    const current = () =>
+      policyDay(new Date(), policy.timeZone) === day &&
+      isDeepStrictEqual(BugGrant.parse(readPrivate(cwd, claim.grant)), grant) &&
+      git(cwd, "rev-parse", "refs/remotes/origin/main") === tip;
+    if (!current()) break;
+    const receipt = claimBug(cwd, claim.state, {
       repository,
       day,
       issue,
       fingerprint: o.fingerprint,
-      binding: hash(JSON.stringify(handoff)),
+      binding,
       dailyLimit: policy.dailyLimit,
     });
+    if (receipt.status !== "claimed") return receipt;
+    // A drift after reservation consumes the slot until the operator reconciles it.
+    const confirmed = await auditLive(cwd, o);
+    if (!("handoff" in confirmed) || !isDeepStrictEqual(confirmed.handoff, handoff) || !current())
+      return { status: "held", reason: "reconcile", attempt: receipt.attempt };
+    return receipt;
   }
   return { status: "held", reason: "no-eligible-candidate" };
 }

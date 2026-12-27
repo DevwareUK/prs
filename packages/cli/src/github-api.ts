@@ -422,7 +422,7 @@ export async function listPullRequestChecks(
     signals.push(
       ...(payload.statuses ?? [])
         .filter((status) => status.context)
-        .map((status) => ({
+        .map((status): PullRequestCheckSignal => ({
           name: status.context as string,
           status: status.state === "pending" ? "pending" : "completed",
           conclusion: normalizeStatusConclusion(status.state),
