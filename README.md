@@ -269,3 +269,5 @@ Use [prs bug verify](docs/bug-verification.md) to request or inspect protected c
 Use `prs-bug-fix` and [prs bug prepare](docs/cli-reference.md#preparing-a-repair) to check regression evidence and open a non-closing PR for human review.
 
 Use [prs bug review and prs bug merge](docs/bug-merge.md) for independently qualified changes. Automatic merging is disabled by default.
+
+Validate project evidence with `prs bug outcome --file observation.json --json`. [Outcome recording](docs/cli-reference.md#repair-outcomes) is separate from merging and releasing.
