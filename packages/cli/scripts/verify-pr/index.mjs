@@ -42,7 +42,8 @@ async function recentlyRequested(api, ctx, file, request, now) {
       run.display_title !== title ||
       run.event !== ctx.event ||
       run.path !== ".github/workflows/" + file ||
-      run.head_sha !== baseSha ||
+      // The Actions API reports the PR head here. The trusted run title binds both SHAs.
+      run.head_sha !== head ||
       Date.parse(run.created_at) < since
     )
       continue;
