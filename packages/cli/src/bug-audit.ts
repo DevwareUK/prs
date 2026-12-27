@@ -59,17 +59,15 @@ export function auditBug(o: BugObservation, rows: Report[], ctx?: Context) {
   const specDigest = managed("spec"),
     planDigest = managed("plan");
   if (!specDigest || !planDigest) return { action: "refine", issue: issue.number };
-  return {
-    action: "reuse",
-    handoff: BugHandoffV1.parse({
-      version: 1,
-      observation: o,
-      issue: issue.number,
-      specDigest,
-      planDigest,
-      evidenceDigest: hash(JSON.stringify(o)),
-    }),
-  };
+  const handoff = BugHandoffV1.parse({
+    version: 1,
+    observation: o,
+    issue: issue.number,
+    specDigest,
+    planDigest,
+    evidenceDigest: hash(JSON.stringify(o)),
+  });
+  return { action: "reuse", handoff, handoffDigest: hash(JSON.stringify(handoff)) };
 }
 
 export async function auditLive(cwd: string, o: BugObservation) {
@@ -92,9 +90,21 @@ export async function auditLive(cwd: string, o: BugObservation) {
     get("issues?state=all&sort=created&direction=asc&per_page=100&page=" + page),
   );
   const hits = matches(o, rows);
-  if (hits.length !== 1) return auditBug(o, rows);
+  if (hits.length !== 1)
+    return (await tip()) === o.baseSha ? auditBug(o, rows) : { action: "hold", reason: "base-drift" };
   const c = await contextIssueTool({ issueNumber: hits[0].number, tracker, links });
-  if (c.status !== "ready" || c.issue.body !== (hits[0].body ?? "") || (await tip()) !== o.baseSha)
+  const fresh: Report = await get("issues/" + hits[0].number);
+  if (
+    c.status !== "ready" ||
+    c.issue.body !== (hits[0].body ?? "") ||
+    fresh.number !== hits[0].number ||
+    fresh.pull_request ||
+    fresh.body !== hits[0].body ||
+    fresh.state !== hits[0].state ||
+    !Array.isArray(fresh.assignees) ||
+    fresh.assignees.length ||
+    (await tip()) !== o.baseSha
+  )
     return { action: "hold", reason: "context-changed" };
   return auditBug(o, rows, c);
 }

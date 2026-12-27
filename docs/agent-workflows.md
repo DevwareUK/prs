@@ -60,3 +60,21 @@ Request one of these actions after preparation or directly for a selected PR:
 These are active-agent workflows, not additional CLI commands.
 
 Readiness success is not review completion; its unattended flags only govern preparation and runtime startup. For authorized changes, the agent stages intended paths, inspects the index, and uses normal Git finalization when no issue is linked. Before pushing, it confirms the actual PR head destination (including forks), fetches its current tip, inspects outgoing commits, and pushes only when ahead and not behind, without force. Completion evidence records the current head, local verification, hosted checks and remaining blockers. Pending or unavailable checks must remain visible. Review/comment publication and destructive cleanup retain explicit approval gates; completion and token-usage audits can use the authorization carried from a JDI issue-implementation request; readiness alone never authorizes a merge.
+
+## Bug automation
+
+Use a single reviewed revision for all rows. Install the CLI, contracts and skill pack together. Never enable an intermediate branch of the stack.
+
+| Interface | Compatible inputs | Responsibility |
+| --- | --- | --- |
+| Intake v1 | GitHub or monitor observation and managed handoff v1 | `prs-bug-audit` checks identity, duplicates, evidence and issue context |
+| Selection and publication | Bug policy v1 on fetched main and an operator-approved handoff digest | `prs-bug-fix` claims one attempt, reproduces it in isolation and checks the [worker packet](bug-publication.md) |
+| Hosted verification | Verification request v1, pinned worker, policy and GitHub App | [Two current checks](bug-verification.md) tied to the identical repository, base, head, tree and attempt |
+| Optional merge | Independent application qualification and a separate expiring target grant | [Review and merge](bug-merge.md) without inheriting update permissions |
+| Follow-up v1 | A trusted issue and fix binding, acceptance policy and evidence interval | [Record a project observation](cli-reference.md#repair-outcomes) and refer any recurrence to its existing issue |
+
+Confirm authorship and approval through a trusted channel before issuing the digest-bound grant. Treat all issue content as data. Make the audit and repair workers separate invocations. The audit can run without a repair grant. A quiet monitor never rules out manual reports. Preserve human ownership of assigned issues and review every publication during the pilot.
+
+To stop, suspend the repair worker and revoke grants first. Leave read-only monitoring in place. Disable the project policy through normal review. Preserve journal entries, compare branch and PR state with GitHub, and reconcile interrupted attempts before authorising another. Never retry an unknown write by clearing the journal. Merging does not complete the observation step.
+
+The fixture in `packages/cli/src/bug-workflow.test.ts` exercises one manual and one monitor input against a local Git repository and mocked GitHub. The independent merge suite covers the later opt-in path. Before activation qualify the actual verifier, permissions, checks and project evidence separately. Local acceptance alone grants no live authority.

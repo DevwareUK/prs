@@ -1,4 +1,5 @@
 import { BugHandoffV1, BugGrant, bugDigest, bugKey, bugSha } from "@prs/contracts";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs, isDeepStrictEqual } from "node:util";
@@ -57,27 +58,80 @@ export function decodeChanges(raw: string) {
   return result;
 }
 
+type ProfileEvidence = {
+  regression: Regression;
+  testPaths: string[];
+  testCommand: string[];
+  isolated: boolean;
+  offline: boolean;
+};
+
+// A protected worker replays the new tests on the base. Recompute its ordered,
+// length-delimited digest from the committed tree without invoking its command.
+function verifyTests(cwd: string, packet: ProfileEvidence, diff: { path: string }[]) {
+  const { regression, testPaths, testCommand, isolated, offline } = packet;
+  requireProof(
+    isolated === true &&
+      offline === true &&
+      Array.isArray(testCommand) &&
+      testCommand.length > 0 &&
+      testCommand.every((arg) => typeof arg === "string" && arg.trim() && !arg.includes("\0")) &&
+      Array.isArray(testPaths) &&
+      testPaths.length > 0 &&
+      testPaths.length <= 100 &&
+      new Set(testPaths).size === testPaths.length &&
+      diff.some((row) => testPaths.includes(row.path)) &&
+      diff.some((row) => !testPaths.includes(row.path)),
+    "Expected an isolated profile, changed tests and implementation",
+  );
+  const digest = createHash("sha256");
+  for (const path of testPaths) {
+    requireProof(
+      typeof path === "string" &&
+        /^[a-z0-9_.@+-]+(?:\/[a-z0-9_.@+-]+)*$/i.test(path) &&
+        !path.split("/").some((part) => [".", "..", ".git"].includes(part.toLowerCase())) &&
+        git(cwd, "ls-tree", regression.head, "--", path).startsWith("100644 blob "),
+      "Invalid regression test path",
+    );
+    const bytes = command(cwd, "git", ["cat-file", "blob", regression.head + ":" + path]);
+    requireProof(bytes.length > 0, "Empty regression test");
+    digest.update(path + "\0" + bytes.length + "\0").update(bytes);
+  }
+  requireProof(digest.digest("hex") === regression.testDigest, "Regression bytes do not match the candidate");
+  return hash(JSON.stringify({ regression, testPaths, testCommand, isolated, offline }));
+}
+
+const closingReference =
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/i;
 type Target = { repository: string; branch: string; head: string; baseSha: string; issue: number };
+type Publication = { author: string; title: string; body: string };
 type Pull = {
   number: number;
   state: string;
+  draft: boolean;
+  user: { login: string };
+  title: string;
   body: string;
   head: { sha: string; ref: string; repo: { full_name: string } };
   base: Pull["head"];
 };
-export function reconcilePull(rows: Pull[], t: Target) {
+export function reconcilePull(rows: Pull[], t: Target, expected: Publication) {
   const p = rows[0];
   requireProof(
     rows.length === 1 &&
       p.state === "open" &&
+      p.draft === false &&
       p.base.ref === "main" &&
       p.base.sha === t.baseSha &&
       p.head.sha === t.head &&
       p.head.ref === t.branch &&
       p.head.repo.full_name === t.repository &&
       p.base.repo.full_name === t.repository &&
-      p.body.includes("Refs #" + t.issue + ".") &&
-      Number.isSafeInteger(p.number),
+      p.user.login === expected.author &&
+      p.title === expected.title &&
+      p.body === expected.body &&
+      Number.isSafeInteger(p.number) &&
+      p.number > 0,
     "Reconcile existing repair PR",
   );
   return p.number;
@@ -100,11 +154,14 @@ export async function candidateBug(flags: string[], cwd: string) {
     v.file && v.grant && state && v.json && tokens.length === Object.keys(v).length,
     "Expected --file PACKET --grant FILE --state-dir DIR [--publish] --json",
   );
-  const packet = readPrivate(cwd, v.file);
+  const { file, grant: grantFile } = v;
+  const packet = readPrivate(cwd, file);
   const handoff = BugHandoffV1.parse(packet.handoff),
     { issue, observation } = handoff;
   const { repository, baseSha } = observation;
-  const grant = BugGrant.parse(readPrivate(cwd, v.grant));
+  const readScope = () => BugGrant.extend({ handoffDigest: bugDigest }).parse(readPrivate(cwd, grantFile));
+  const { handoffDigest, ...grant } = readScope();
+  requireProof(handoffDigest === hash(JSON.stringify(handoff)), "Unapproved repair handoff");
   const { head } = packet.regression;
   const policy = readBugPolicy(cwd, baseSha, repository);
   const origin = git(cwd, "remote", "get-url", "origin");
@@ -112,12 +169,11 @@ export async function candidateBug(flags: string[], cwd: string) {
     ["git@github.com:" + repository, "https://github.com/" + repository].includes(
       origin.replace(/\.git$/, ""),
     ) &&
-      git(cwd, "remote", "get-url", "--push", "origin") === origin &&
+      git(cwd, "remote", "get-url", "--push", "--all", "origin") === origin &&
+      !git(cwd, "status", "--porcelain") &&
       bugSha.safeParse(head).success &&
       git(cwd, "show", "-s", "--format=%P", head) === baseSha &&
-      !/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(?:\S+\/\S+)?#\d+/i.test(
-        git(cwd, "show", "-s", "--format=%B", head),
-      ),
+      !closingReference.test(git(cwd, "show", "-s", "--format=%B", head)),
     "Expected one non-closing repair commit on the verified base",
   );
   const diff = decodeChanges(
@@ -136,7 +192,8 @@ export async function candidateBug(flags: string[], cwd: string) {
   const decide = () => evaluateBugPolicy(policy, grant, { ...observation, issue }, diff);
   const decision = decide();
   requireProof(decision.action === "prepare" && decision.profile, "Repair outside grant or policy");
-  const evidenceDigest = prepareBugCandidate(packet.regression, baseSha, decision.profile);
+  prepareBugCandidate(packet.regression, baseSha, decision.profile);
+  const evidenceDigest = verifyTests(cwd, packet, diff);
   const { attempt } = packet;
   requireProof(typeof attempt === "string" && /^[a-f0-9-]{36}$/.test(attempt), "Invalid claim");
   const claimFile = join(state, "repair." + hash(repository) + "." + attempt + ".claim");
@@ -144,7 +201,9 @@ export async function candidateBug(flags: string[], cwd: string) {
   requireProof(
     claim.attempt === attempt &&
       claim.day === grant.day &&
-      claim.binding === hash(JSON.stringify(handoff)) &&
+      claim.binding === handoffDigest &&
+      claim.repository === repository &&
+      claim.fingerprint === observation.fingerprint &&
       claim.issue === issue &&
       !existsSync(claimFile + ".resolved"),
     "Stale or resolved claim",
@@ -161,16 +220,69 @@ export async function candidateBug(flags: string[], cwd: string) {
   };
   const result = { target, evidenceDigest, area: observation.area, severity: observation.severity };
   if (!v.publish) return { status: "prepared", ...result };
+  requireProof(grant.actions.includes("publish"), "Explicit publish grant required");
+  const copy = packet.publication;
+  requireProof(
+    typeof copy?.author === "string" &&
+      /^[a-z0-9][a-z0-9-]*(?:\[bot\])?$/i.test(copy.author) &&
+      typeof copy.body === "string" &&
+      copy.body.trim() &&
+      !closingReference.test(copy.body),
+    "Reviewed publication copy and author required",
+  );
+  const publication = {
+    author: copy.author,
+    title: "Repair " + observation.fingerprint,
+    body:
+      copy.body.trim().replace(/\r\n/g, "\n") +
+      "\n\nRefs #" +
+      issue +
+      ".\n\nRegression verified by " +
+      decision.profile +
+      ". Evidence digest " +
+      evidenceDigest +
+      ".",
+  };
+  requireProof(publication.body.length <= 65536, "Publication copy too long");
+  const intent = { ...result, publicationDigest: hash(JSON.stringify(publication)) };
   const api = bugGitHub(cwd, repository);
   const endpoint = "pulls?state=all&head=" + encodeURIComponent(repository.split("/")[0] + ":" + branch);
+  const pushed = attempt + ".push",
+    opened = attempt + ".open",
+    published = attempt + ".published";
+  const finish = (rows: Pull[], status: "published" | "reconciled") => {
+    for (const name of [pushed, opened]) {
+      requireProof(
+        isDeepStrictEqual(readPrivate(cwd, join(state, name)), intent),
+        "Publication intent drift",
+      );
+    }
+    const number = reconcilePull(rows, target, publication);
+    const receipt = { ...intent, number };
+    if (existsSync(join(state, published))) {
+      requireProof(
+        isDeepStrictEqual(readPrivate(cwd, join(state, published)), receipt),
+        "Published PR drift",
+      );
+    } else writeIntent(cwd, state, published, receipt);
+    return {
+      status,
+      ...result,
+      number,
+      target: {
+        ...target,
+        number,
+        author: publication.author,
+        area: result.area,
+        severity: result.severity,
+        evidenceDigest,
+      },
+    };
+  };
   const prior = api(endpoint);
-  const opened = attempt + ".open";
-  if (prior.length || existsSync(join(state, opened))) {
-    requireProof(
-      isDeepStrictEqual(readPrivate(cwd, join(state, opened)), result),
-      "Existing publication drift",
-    );
-    return { status: "reconciled", number: reconcilePull(prior, target), ...result };
+  requireProof(Array.isArray(prior), "Missing PR listing");
+  if (prior.length || existsSync(join(state, opened)) || existsSync(join(state, published))) {
+    return finish(prior, "reconciled");
   }
   const check = async () => {
     const live = await auditLive(cwd, observation);
@@ -179,38 +291,27 @@ export async function candidateBug(flags: string[], cwd: string) {
         isDeepStrictEqual(live.handoff, handoff) &&
         decide().action === "prepare" &&
         !existsSync(claimFile + ".resolved") &&
-        isDeepStrictEqual(BugGrant.parse(readPrivate(cwd, v.grant)), grant),
+        isDeepStrictEqual(readPrivate(cwd, claimFile), claim) &&
+        isDeepStrictEqual(readScope(), { ...grant, handoffDigest }) &&
+        isDeepStrictEqual(readPrivate(cwd, file), packet),
       "Issue, grant or base changed",
     );
   };
-  await check();
-  const intent = attempt + ".push";
-  if (!existsSync(join(state, intent))) {
-    requireProof(!git(cwd, "ls-remote", "origin", "refs/heads/" + branch), "Branch already exists");
-    writeIntent(cwd, state, intent, result);
-    git(cwd, "push", "origin", head + ":refs/heads/" + branch);
+  if (!existsSync(join(state, pushed))) {
+    const ref = "refs/heads/" + branch;
+    requireProof(!git(cwd, "ls-remote", "origin", ref), "Branch already exists");
+    await check();
+    writeIntent(cwd, state, pushed, intent);
+    // An empty lease requires an absent remote ref, including races after ls-remote.
+    git(cwd, "push", "--no-follow-tags", "--force-with-lease=" + ref + ":", "origin", head + ":" + ref);
   }
+  await check();
   requireProof(
-    isDeepStrictEqual(readPrivate(cwd, join(state, intent)), result) &&
+    isDeepStrictEqual(readPrivate(cwd, join(state, pushed)), intent) &&
       api("git/ref/heads/" + branch).object.sha === head,
     "Reconcile branch intent",
   );
-  await check();
-  writeIntent(cwd, state, opened, result);
-  api("pulls", "POST", {
-    base: "main",
-    head: branch,
-    title: "Repair " + observation.fingerprint,
-    body:
-      "Refs #" +
-      issue +
-      ".\n\nRegression verified by " +
-      decision.profile +
-      ". Evidence digest " +
-      evidenceDigest +
-      ".",
-  });
-  const number = reconcilePull(api(endpoint), target);
-  writeIntent(cwd, state, attempt + ".published", { ...result, number });
-  return { status: "published", number, ...result };
+  writeIntent(cwd, state, opened, intent);
+  api("pulls", "POST", { base: "main", head: branch, title: publication.title, body: publication.body });
+  return finish(api(endpoint), "published");
 }

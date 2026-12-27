@@ -49,6 +49,7 @@ export const BugGrant = z.strictObject({
   baseSha: bugSha,
   actions: z.array(z.enum(["prepare", "verify", "merge", "publish", "close", "reopen"])),
   caseReviewed: z.boolean(),
+  handoffDigest: bugDigest.optional(),
 });
 export const BugDiff = z
   .array(
