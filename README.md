@@ -263,3 +263,5 @@ Preview an explicit policy fixture with `prs bug policy --file case.json --json`
 Use `prs-bug-audit` and `prs bug audit --file observation.json --json` for read-only GitHub triage. Explicit authority is required for publication.
 
 Select a qualifying repair with `prs bug select --file candidates.json --json`. Claiming work requires a separate grant and private journal.
+
+Use [prs bug verify](docs/bug-verification.md) to request or inspect protected checks for a single repair PR independently from dependency updates.
