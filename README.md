@@ -6,6 +6,8 @@ The agent does the reasoning and implementation. `prs` provides the repeatable l
 
 The repository does not execute a model, require an AI-provider API key, or distribute GitHub Actions. Codex, Claude Code, and GitHub Copilot can all call the same local JSON tools. Issue tracking and repository collaboration use separate integrations. GitHub is currently supported for both: the issue tracker owns issues, hierarchy and issue artifacts; the forge owns pull requests, reviews and checks.
 
+Sites with a trusted v1 verifier can [request checks for ready pull requests](docs/ordinary-pr-verification.md) independently of the update audit. The site workflow runs `node packages/cli/scripts/verify-pr/run.mjs` from a pinned PRS revision with a scoped job token and site verifier pins.
+
 ## Install
 
 Prerequisites:
