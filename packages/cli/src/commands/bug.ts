@@ -1,3 +1,4 @@
+import { auditLive } from "../bug-audit";
 import { evaluateBugPolicy } from "../bug-policy";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -31,6 +32,7 @@ export function runBug(args: string[], cwd: string) {
   }
   const { owner, repo } = parseGitHubRepoFromRemote(cwd);
   const repository = owner + "/" + repo;
+  if (phase === "audit") return auditLive(cwd, decodeObservation(input, repository));
   if (phase === "policy") {
     if (input?.policy?.repository !== repository) throw Error("Repository mismatch");
     return evaluateBugPolicy(input.policy, input.grant, input.observation, input.diff);
