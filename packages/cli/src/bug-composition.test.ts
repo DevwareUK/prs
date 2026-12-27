@@ -203,3 +203,28 @@ test("reject local object replacements that could hide a different commit", asyn
   git("replace", packets[0].regression.head, baseSha);
   await expect(compose()).rejects.toThrow(/ancestry/);
 }, 30000);
+
+test("fresh claims get a new verification head for identical bytes, retries keep that head", async () => {
+  const { cwd, state, add, compose, resolve, packets, grants, git } = fixture();
+  add("a");
+  add("b");
+  const first = await compose();
+  resolve();
+  const { repository, day, issue, handoffDigest } = grants[0];
+  const next = claimBug(cwd, state, {
+    repository, day, issue, binding: handoffDigest, dailyLimit: 3,
+    fingerprint: packets[0].handoff.observation.fingerprint,
+  });
+  if (next.status !== "claimed" || !next.attempt) throw Error("Could not reclaim the resolved repair");
+  packets[0].attempt = next.attempt;
+  const fresh = await compose();
+  expect(fresh.baseSha).toBe(first.baseSha);
+  expect(fresh.tree).toBe(first.tree);
+  expect(fresh.head).not.toBe(first.head);
+  expect((await compose()).head).toBe(fresh.head);
+  for (const { commit, issue } of fresh.members) {
+    const message = git("show", "-s", "--format=%B", commit);
+    expect(message).toContain("Refs #" + issue);
+    for (const packet of packets) expect(message).not.toContain(packet.attempt);
+  }
+}, 30000);

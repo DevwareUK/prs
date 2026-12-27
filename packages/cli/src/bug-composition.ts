@@ -122,6 +122,8 @@ function build(cwd: string, state: string, repairs: Repair[]) {
     let head = baseSha;
     const timestamp = git(cwd, "show", "-s", "--format=%ct", baseSha);
     const identity = "PRS <prs@users.noreply.github.com> " + timestamp + " +0000";
+    // Hosted checks belong to a head SHA. Separate new claims without exposing private attempt IDs.
+    const batch = hash(JSON.stringify(repairs.map(r => r.result.target.attempt)));
     const members = repairs.map(({ result, grant, claim, handoffDigest, decision, diff }) => {
       const { issue, attempt, tree, head: original } = result.target;
       const expected = delta(cwd, baseSha, original);
@@ -134,7 +136,7 @@ function build(cwd: string, state: string, repairs: Repair[]) {
       });
       run(["update-index", "-z", "--index-info"], entries.join(""));
       const commitTree = run(["write-tree"]);
-      const message = "Repair " + claim.fingerprint + "\n\nRefs #" + issue + ".\n";
+      const message = "Repair " + claim.fingerprint + "\n\nRefs #" + issue + ".\n\nRepair batch " + batch + "\n";
       const commit = run(["hash-object", "-t", "commit", "-w", "--stdin"],
         "tree " + commitTree + "\nparent " + head + "\nauthor " + identity + "\ncommitter " + identity + "\n\n" + message);
       requireProof(delta(cwd, head, commit).equals(expected), "Composed delta changed for issue #" + issue);
