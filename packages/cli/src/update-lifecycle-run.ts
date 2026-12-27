@@ -1,34 +1,17 @@
 import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as same } from "node:util";
-import { hash, requireProof, sha, verificationPins, type Plan, type Policy } from "./update-lifecycle-plan";
+import { hash, requireProof, sha, type Plan, type Policy } from "./update-lifecycle-plan";
+import { verifyCandidateChecks, type VerificationCandidate, type VerificationLive } from "./pr-verification";
 import { approvedReviewId, reviewer, type ReviewCredentials } from "./update-review";
 
 export type Mode = "prepare" | "verify" | "review" | "merge";
 type Commit = { head: string; tree: string };
-export type Candidate = Commit & {
-  repository: string;
-  branch: string;
-  baseSha: string;
-  author: string;
-  number: number;
-};
-export type Live = Candidate & {
-  tip: string;
-  closed: boolean;
+export type Candidate = VerificationCandidate;
+export type Live = VerificationLive & {
   mergeable: boolean;
   strict: boolean;
   unresolved: boolean;
-  checks: {
-    name: string;
-    head_sha: string;
-    external_id?: string | null;
-    details_url?: string | null;
-    app?: { slug: string };
-    status: string;
-    conclusion: string;
-    completed_at: string;
-  }[];
   reviews: { id?: number; user: { login: string }; state: string; commit_id: string; submitted_at: string }[];
 };
 export type Provider = {
@@ -48,24 +31,6 @@ export type Provider = {
   landed(candidate: Candidate): { sha: string; tree: string; head: string; baseSha: string } | null;
 };
 
-// The publisher hashes compact JSON in this exact order and adds a fresh UUID per attempt.
-function verificationDigest(policy: Policy, { baseSha, head, tree }: Candidate) {
-  const { repository, checkApp: issuer, requiredChecks } = policy;
-  return hash(
-    JSON.stringify({
-      baseSha,
-      head,
-      tree,
-      ...verificationPins(policy),
-      repository,
-      issuer,
-      checks: [...requiredChecks].sort(),
-    }),
-  );
-}
-
-const verificationId = /^[a-f0-9]{64}:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-
 function admit(policy: Policy, candidate: Candidate, live: Live, approvalRequired = true) {
   const now = Date.now();
   const fresh = (time: string) =>
@@ -79,30 +44,7 @@ function admit(policy: Policy, candidate: Candidate, live: Live, approvalRequire
       live.unresolved === false,
     "PR, main, protection or conflict drift",
   );
-  const expected = verificationDigest(policy, candidate);
-  let attempt: { id: string; url: string | null } | undefined;
-  for (const name of policy.requiredChecks) {
-    const runs = live.checks.filter(
-      (c) => c.name === name && c.app?.slug === policy.checkApp && c.head_sha === live.head,
-    );
-    requireProof(
-      runs.length === 1 &&
-        runs[0].status === "completed" &&
-        runs[0].conclusion === "success" &&
-        fresh(runs[0].completed_at),
-      "Missing trusted current check " + name,
-    );
-    const { external_id: id, details_url: url = null } = runs[0];
-    requireProof(
-      typeof id === "string" &&
-        verificationId.test(id) &&
-        id.startsWith(expected + ":") &&
-        (url === null || typeof url === "string"),
-      "Missing or mismatched verification inputs for " + name,
-    );
-    if (!attempt) attempt = { id, url };
-    else requireProof(attempt.id === id && attempt.url === url, "Mixed verification attempts");
-  }
+  const attempt = verifyCandidateChecks(candidate, policy, live);
   const latest = new Map<string, Live["reviews"][number]>();
   for (const review of live.reviews) {
     if (review.state !== "COMMENTED") latest.set(review.user.login.toLowerCase(), review);
@@ -120,7 +62,6 @@ function admit(policy: Policy, candidate: Candidate, live: Live, approvalRequire
         )),
     "Missing independent exact-head approval",
   );
-  requireProof(attempt, "Missing verification attempt");
   return attempt;
 }
 

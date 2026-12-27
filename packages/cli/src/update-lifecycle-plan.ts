@@ -39,7 +39,7 @@ type Validated = ReturnType<typeof validateUpdateHandoff>;
 export type Edit = UpdateProposal & { digest?: string };
 export type Plan = ReturnType<typeof planUpdates>;
 
-export function verificationPins(policy: Policy) {
+export function verificationPins(policy: Pick<Policy, "verificationWorker" | "verificationPolicy">) {
   const { verificationWorker: worker, verificationPolicy: profile } = policy;
   requireProof(
     typeof worker === "string" &&

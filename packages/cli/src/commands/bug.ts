@@ -1,3 +1,4 @@
+import { verifyBug } from "../bug-verification";
 import { selectBug } from "../bug-selection";
 import { auditLive } from "../bug-audit";
 import { evaluateBugPolicy } from "../bug-policy";
@@ -15,6 +16,7 @@ export function decodeObservation(value: unknown, repository: string) {
 
 export function runBug(args: string[], cwd: string) {
   const [phase, ...flags] = args;
+  if (phase === "verify") return verifyBug(flags, cwd);
   const { values, tokens } = parseArgs({
     args: flags,
     tokens: true,

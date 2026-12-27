@@ -1,3 +1,4 @@
+import { verificationRequest } from "./pr-verification";
 import { createGitHubClient } from "./github-client";
 import { verifyEvidenceComment } from "./update-evidence";
 import { generateTree } from "./update-lifecycle-edits";
@@ -193,12 +194,9 @@ export function githubProvider(
       confirm();
       api("pulls/" + number + "/requested_reviewers", "POST", { reviewers: humans });
     },
-    requestVerification({ number, head, tree }) {
+    requestVerification(candidate) {
       confirm();
-      api("dispatches", "POST", {
-        event_type: "prs-update-verification",
-        client_payload: { version: 1, repository, number, baseSha, head, tree, checks: requiredChecks },
-      });
+      api("dispatches", "POST", verificationRequest(candidate, policy));
     },
     live({ number, head }) {
       const pull = pr(number);

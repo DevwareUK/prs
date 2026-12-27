@@ -279,3 +279,5 @@ The same command checks the strict version 1 handoff envelope containing observa
 Use `prs bug select --file candidates.json --json` with an array of {handoff, paths, confirmedAt}. Paths are the proposed change scope, confirmedAt is a UTC timestamp. Fetch origin/main first. The preview checks eligibility and live GitHub state without reserving capacity. An operator may add `--claim --grant FILE --state-dir DIR` with an issue-specific prepare grant. Use one persistent external state directory for all project workers, mode 0700 and owned files mode 0600. Never let candidate code write there.
 
 A claim consumes capacity even if work later fails. Do not retry a lost write by choosing another attempt. Read the original claim, branch, PR, disposition and logs first. A retained lock needs operator reconciliation. After proving the attempt terminal, the operator may place a private sibling file named after the claim plus `.resolved` recording the verified outcome. Retain the claim for quota accounting.
+
+See [repair verification](bug-verification.md) for `prs bug verify --file candidate.json --state-dir DIR --json`, the exact target and separate dispatch grant.
