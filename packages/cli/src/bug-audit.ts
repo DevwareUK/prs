@@ -10,6 +10,7 @@ type Report = {
   state: string;
   assignees: unknown[];
   pull_request?: unknown;
+  issue_dependencies_summary?: { blocked_by: number; blocking: number };
 };
 type Context = {
   comments: { body: string }[];
@@ -33,7 +34,8 @@ function matches(o: BugObservation, rows: Report[]) {
   );
 }
 
-export function auditBug(o: BugObservation, rows: Report[], ctx?: Context) {
+type AuditOptions = { independent?: boolean };
+export function auditBug(o: BugObservation, rows: Report[], ctx?: Context, options?: AuditOptions) {
   const candidates = matches(o, rows);
   if (o.source === "monitor" && o.coverage !== "complete") return { action: "investigate" };
   if (!candidates.length && !o.issue) return { action: "create" };
@@ -49,6 +51,13 @@ export function auditBug(o: BugObservation, rows: Report[], ctx?: Context) {
     issue.assignees.length
   )
     return { action: "hold", reason: "existing-or-unknown-work" };
+  if (options?.independent) {
+    const links = issue.issue_dependencies_summary;
+    const dependency = /\b(?:depends? on|blocked by|blocks)\s*:?\s*(?:[\w.-]+\/[\w.-]+)?#\d+/i;
+    if (links?.blocked_by !== 0 || links.blocking !== 0 || dependency.test(issue.body ?? "") ||
+        ctx.comments.some(c => dependency.test(c.body)))
+      return { action: "hold", reason: "dependent-or-unknown" };
+  }
   function managed(name: string) {
     const marker = "<!-- prs:issue-" + name + " -->";
     const entries = ctx!.comments.filter((c) => c.body.startsWith(marker));
@@ -70,7 +79,7 @@ export function auditBug(o: BugObservation, rows: Report[], ctx?: Context) {
   return { action: "reuse", handoff, handoffDigest: hash(JSON.stringify(handoff)) };
 }
 
-export async function auditLive(cwd: string, o: BugObservation) {
+export async function auditLive(cwd: string, o: BugObservation, options?: AuditOptions) {
   const tracker = getIssueTracker(cwd),
     links = getIssuePullRequestLinks(cwd);
   if (
@@ -79,15 +88,15 @@ export async function auditLive(cwd: string, o: BugObservation) {
   )
     throw Error("Issue tracker mismatch");
   const client = createGitHubClient({ repoRoot: cwd });
-  const get = async (path: string) => {
+  const get = async <T>(path: string): Promise<T> => {
     const response = await client.request("repos/" + o.repository + "/" + path);
     if (!response.ok) throw Error("GitHub read unavailable");
-    return response.json();
+    return response.json() as Promise<T>;
   };
-  const tip = async () => (await get("git/ref/heads/main")).object.sha;
+  const tip = async () => (await get<{ object: { sha: string } }>("git/ref/heads/main")).object.sha;
   if ((await tip()) !== o.baseSha) return { action: "hold", reason: "base-drift" };
   const rows = await readBugIssues((page) =>
-    get("issues?state=all&sort=created&direction=asc&per_page=100&page=" + page),
+    get<Report[]>("issues?state=all&sort=created&direction=asc&per_page=100&page=" + page),
   );
   const hits = matches(o, rows);
   if (hits.length !== 1)
@@ -106,5 +115,6 @@ export async function auditLive(cwd: string, o: BugObservation) {
     (await tip()) !== o.baseSha
   )
     return { action: "hold", reason: "context-changed" };
-  return auditBug(o, rows, c);
+  // Only the final issue read may attest current dependency counts.
+  return auditBug(o, options?.independent ? [fresh] : rows, c, options);
 }

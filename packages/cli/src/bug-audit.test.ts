@@ -37,3 +37,15 @@ test("read all pages, reuse manual reports and hold ambiguous or incomplete work
   expect(auditBug(o, hits, { ...context, comments: [] }).action).toBe("refine");
   expect(auditBug(o, hits, context)).toEqual(result);
 });
+
+test("independent repair audit requires no native blockers or PRS dependency links", () => {
+  const summary = { blocked_by: 0, blocking: 0 };
+  const inspect = (patch: object) =>
+    auditBug(o, [{ ...issue, ...patch }], context, { independent: true });
+  expect(inspect({ issue_dependencies_summary: summary }).action).toBe("reuse");
+  expect(inspect({}).action).toBe("hold");
+  for (const detail of [{ blocked_by: 1 }, { blocking: 1 }, { blocking: null }])
+    expect(inspect({ issue_dependencies_summary: { ...summary, ...detail } }).action).toBe("hold");
+  for (const body of ["- Depends on: #42", "- Blocks: #9", "Blocked by #10"])
+    expect(inspect({ body, issue_dependencies_summary: summary }).action).toBe("hold");
+});
