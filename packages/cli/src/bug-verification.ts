@@ -96,11 +96,15 @@ function privateEntry(path: string, directory: boolean) {
     !(stat.mode & 0o077) && stat.uid === process.getuid?.(), "Unprotected repair state");
 }
 
-export function readGrant(cwd: string, file: string, target: BugTarget, action: "verify" | "merge") {
+export function readPrivateJson(cwd: string, file: string) {
   const path = external(cwd, file);
   privateEntry(dirname(path), true);
   privateEntry(path, false);
-  const { expiresAt, ...grant } = JSON.parse(readFileSync(path, "utf8"));
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+export function readGrant(cwd: string, file: string, target: BugTarget, action: "verify" | "merge") {
+  const { expiresAt, ...grant } = readPrivateJson(cwd, file);
   requireProof(same(grant, { ...target, action }) && typeof expiresAt === "string" &&
     Date.parse(expiresAt) > Date.now(), "Expired or mismatched repair grant");
 }
