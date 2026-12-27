@@ -9,6 +9,7 @@ Use `prs` as the router for the local GitHub workflow. The active coding agent o
 
 ## Route
 
+- For one authorised repair, use `prs-bug-fix`.
 - For production findings or manual bug triage, use `prs-bug-audit`.
 - Project update audit: use `prs-update-audit`.
 - New issue or linked set: use `prs-create`.

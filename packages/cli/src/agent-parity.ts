@@ -185,6 +185,8 @@ export function validateAgentSkillParity(options: {
     errors.push(...validateUpdateAuditInstructions(installedContent));
     if (!installedContent.get("prs-bug-audit")?.includes("prs bug audit"))
       errors.push("missing workflow skill: prs-bug-audit");
+    if (!installedContent.get("prs-bug-fix")?.includes("prs bug select"))
+      errors.push("missing workflow skill: prs-bug-fix");
     const releaseCoverage = installedContent.get("prs-update-audit")
       ?.split(/^## Release coverage\r?$/m)[1]?.split(/^## /m)[0] ?? "";
     if (![
