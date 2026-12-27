@@ -270,6 +270,8 @@ Use [prs bug verify](docs/bug-verification.md) to request or inspect protected c
 
 Use `prs-bug-fix` and [prs bug prepare](docs/bug-publication.md) to check regression evidence and open a non-closing PR for human review.
 
+For independent low-risk repairs, preview [one reviewed batch](docs/bug-publication.md#publishing-a-batch) with `prs bug batch --file MANIFEST --grant FILE --state-dir DIR --json`. Only a separate approval for the exact preview permits `--publish`. Check the returned target with `prs bug batch-verify --file TARGET --state-dir DIR --json`. Batch inspection never requests another hosted run.
+
 Use [prs bug review and prs bug merge](docs/bug-merge.md) for independently qualified changes. Automatic merging is disabled by default.
 
 Validate project evidence with `prs bug outcome --file observation.json --json`. [Outcome recording](docs/cli-reference.md#repair-outcomes) is separate from merging and releasing.

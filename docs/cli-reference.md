@@ -290,6 +290,10 @@ The regression record contains baseSha, head, profile, matching lowercase SHA-25
 
 See [application review and merge](bug-merge.md) for `prs bug review` and `prs bug merge`. Use the same verification target including severity, area and regression evidenceDigest throughout these phases.
 
+### Grouped repair publication
+
+Use `prs bug batch --file MANIFEST --grant FILE --state-dir DIR --json` for a private preview of one to three independently claimed low-risk repairs. Preserve packet and grant order. Add `--publish` only with separate approval of the preview digest by a trusted reviewer. Save just the returned `target` privately. Run `prs bug batch-verify --file TARGET --state-dir DIR --json` to inspect the ordinary hosted checks. See [batch publication](bug-publication.md#publishing-a-batch) for input formats, recovery and individual acceptance.
+
 ### Repair outcomes
 
 Use `prs bug outcome --file OBSERVATION --json` to validate a project record against the repository. Validation alone always waits. Supply `--previous FILE --policy FILE` for a decision preview. The trusted binding contains repository, issue, fixSha, fingerprint, criterion, state and since (the earliest eligible UTC instant). The policy defaults to `{}` and may allow `{"manual":["reproduction","acceptance-test"]}` for a project without production monitoring. Only allow a method when an independent operator has verified the evidence.

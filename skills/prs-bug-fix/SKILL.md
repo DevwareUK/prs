@@ -10,6 +10,12 @@ description: Use when reproducing and implementing one approved repair from a bu
 3. Commit the reviewed change with a non-closing reference. Export only Git objects to a separate trusted checkout. The protected worker writes the regression packet outside both checkouts. Run `prs bug prepare` without publication first. Compare the evidence and entire diff. Require reviewed publication copy, the expected author, profile command, test paths and proof of offline isolation. Only add --publish with both prepare and publish actions in the grant. Use the returned branch and PR instead of opening a second PR. Check the non-closing reference on the issue timeline. Follow project PR copy requirements before review.
 4. Use the published or reconciled target unchanged, including the PR number and verified GitHub author. Use `prs bug verify` with its own grant. Hold missing or failed verification on the same PR. Leave merging to human review unless separately qualified and authorised. Never touch production or dispatch a deployment.
 
+## Optional human-reviewed batch
+
+For one to three independent low-risk repairs, keep the claim and regression evidence for each issue. Replace steps 3 and 4 after exporting the Git objects with the batch flow. Run `prs bug batch --file MANIFEST --grant FILE --state-dir DIR --json` in the trusted checkout with one prepare-only grant per issue and the original shared claim directory. Review every commit, the combined diff and the generated non-closing PR copy. A separate human listed in the trusted policy must approve the exact digest before adding `--publish`. Keep grants and receipts private. Never publish a member separately or delete its journal.
+
+Save the returned target unchanged. Inspect ordinary hosted verification using `prs bug batch-verify --file TARGET --state-dir DIR --json`. Reconcile lost responses with the identical publication command and journal. Hold uncertain or failed results for human review. A changed batch needs fresh preparation, approval and verification. Do not dispatch, merge, deploy or close issues. Track each repair independently after deployment, including incomplete coverage, recurrence and rollback.
+
 ## Local artifacts
 
 

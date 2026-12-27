@@ -4,7 +4,7 @@ import { getDefaultRepoRoot, getIssuePullRequestLinks, getIssueTracker } from ".
 import { contextIssueTool } from "./issue-context-tool";
 import { listIssuesTool } from "./issue-list-tool";
 
-const phases = ["validate", "audit", "policy", "select", "prepare", "verify", "outcome"];
+const phases = ["validate", "audit", "policy", "select", "prepare", "batch", "batch-verify", "verify", "outcome"];
 
 async function main(args: string[]) {
   if (args.length === 1 && args[0] === "--help") {
