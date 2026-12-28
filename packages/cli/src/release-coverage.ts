@@ -69,13 +69,25 @@ export function validateReleaseCoverage(input: unknown, now = Date.now()) {
     };
   });
 
-  const incomplete = inventoryGaps.length > 0 || coverage.some(lock => lock.status === "incomplete");
+  // Legacy reports describe releases alone. A scoped report also attests to
+  // separate advisory observations on every inventoried lock.
+  const missingAdvisories = lockfiles.some(lock => lock.proof) && lockfiles.some(lock => {
+    const rows = advisories.filter(row => scopeKey(row) === scopeKey(lock));
+    return rows.length !== 1 || rows.some(row =>
+      row.resultRef === releases.get(scopeKey(lock))?.resultRef ||
+      row.repository !== baseline.repository || row.revision !== baseline.revision ||
+      !row.sources.length || row.gaps.length || row.checkedCount !== lock.packageCount ||
+      Date.parse(row.observedAt) < start || Date.parse(row.observedAt) > now);
+  });
+  const incomplete = missingAdvisories || inventoryGaps.length > 0 || coverage.some(lock => lock.status === "incomplete");
   return {
     version: 1,
     status: incomplete ? "incomplete" : coverage.length ? "complete" : "not-applicable",
     baseline,
     startedAt,
     inventoryGaps,
+    ...(parsed.data.workspaces && { workspaces: parsed.data.workspaces }),
+    ...(parsed.data.heldProposals && { heldProposals: parsed.data.heldProposals }),
     lockfiles: coverage,
     advisories,
   };

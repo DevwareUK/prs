@@ -1,4 +1,5 @@
 import { verificationRequest } from "./pr-verification";
+import { validateUpdateHandoff } from "./update-handoff";
 import { createGitHubClient } from "./github-client";
 import { verifyEvidenceComment } from "./update-evidence";
 import { generateTree } from "./update-lifecycle-edits";
@@ -8,13 +9,27 @@ import type { Candidate, Provider } from "./update-lifecycle-run";
 export function verifyIssues(plan: Plan, handoff: Buffer, coverage: Buffer, list: (path: string) => any[]) {
   const all = list("issues?state=open&per_page=100").filter((issue) => !issue.pull_request);
   const issues = new Map<number, string>();
-  for (const { issueKey } of plan.updates) {
+  const bindings: [string, number][] = [];
+  const references = new Set<number>();
+  const eligible = new Set(plan.updates.map((update) => update.issueKey));
+  // A republished extract for just the eligible keys cannot account for an
+  // exception in the same lock. Verify its issue too, even when filed separately.
+  const paths = new Set(plan.updates.map((update) => update.path));
+  const validated = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, {
+    repository: plan.policy.repository, baseSha: plan.baseSha,
+  });
+  const affected = [...validated.groups.flatMap((group) => group.updates), ...validated.held]
+    .filter((u) => paths.has(u.path));
+  const keys = new Set([...eligible, ...affected.map((u) => u.issueKey)]);
+  for (const issueKey of keys) {
     const matches = all.filter((issue) => issue.body?.includes("<!-- prs:update-audit:" + issueKey + " -->"));
     requireProof(
       matches.length === 1 && Number.isSafeInteger(matches[0].number),
       "Missing or conflicting audit issue",
     );
     issues.set(matches[0].number, matches[0].body);
+    bindings.push([issueKey, matches[0].number]);
+    if (eligible.has(issueKey)) references.add(matches[0].number);
   }
   for (const [number, body] of issues) {
     const comments = list("issues/" + number + "/comments?per_page=100");
@@ -29,7 +44,8 @@ export function verifyIssues(plan: Plan, handoff: Buffer, coverage: Buffer, list
       "Missing or changed managed issue evidence",
     );
   }
-  return [...issues.keys()].sort((a, b) => a - b);
+  const numbers = [...references].sort((a, b) => a - b);
+  return plan.updates.some((edit) => edit.proof) ? { references: numbers, bindings } : numbers;
 }
 
 export function githubProvider(
@@ -140,6 +156,10 @@ export function githubProvider(
       api("git/refs", "POST", { ref: "refs/heads/" + branch, sha: head });
     },
     pulls() {
+      const paths = new Set(updates.map((edit) => edit.path));
+      const audited = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, {repository, baseSha});
+      const related = [...audited.groups.flatMap((group) => group.updates), ...audited.held]
+        .filter((edit) => paths.has(edit.path));
       const current = list("pulls?state=open&per_page=100");
       const history = api("pulls?state=closed&sort=updated&direction=desc&per_page=100");
       requireProof(
@@ -147,7 +167,7 @@ export function githubProvider(
           (p: any) =>
             p.head.ref === branch ||
             (p.merged_at &&
-              updates.some((u) =>
+              related.some((u) =>
                 p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@" + u.targetVersion + " -->"),
               )),
         ),
@@ -158,7 +178,7 @@ export function githubProvider(
           (p) =>
             p.head.ref === policy.branch ||
             p.head.ref.startsWith(policy.branch + "-") ||
-            updates.some((u) => p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@")),
+            related.some((u) => p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@")),
         )
         .map(identify);
     },
@@ -207,10 +227,13 @@ export function githubProvider(
       requireProof(total_count === check_runs.length, "Incomplete check evidence");
       const query =
         "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){" +
-        "pullRequest(number:$number){reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}";
+        "pullRequest(number:$number){closingIssuesReferences(first:1){totalCount} " +
+        "reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}";
       const response = api("graphql", "POST", { query, variables: { owner, repo, number } });
       requireProof(!response.errors, "Incomplete review evidence");
-      const threads = response.data.repository.pullRequest.reviewThreads;
+      const { reviewThreads: threads, closingIssuesReferences } = response.data.repository.pullRequest;
+      if (plan.held.length)
+        requireProof(closingIssuesReferences?.totalCount === 0, "Cannot close issues with a partial update");
       return {
         ...identity,
         tip: tip(),

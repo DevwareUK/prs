@@ -331,3 +331,45 @@ it.each([
   expect(() => run("merge")).toThrow();
   expect(provider.merge).not.toHaveBeenCalled();
 });
+
+function scopedReview() {
+  const scenario = fixture();
+  scenario.plan.updates[0].proof = {
+    baseSha256: "a".repeat(64), candidateSha256: "b".repeat(64), solverVersion: "11.21.3",
+  };
+  scenario.prepare();
+  return scenario;
+}
+
+it("requires independent reproduction receipts for scoped updates even with an external approval", () => {
+  const { run, live, receipt, provider } = scopedReview();
+  live.reviews.push(receipt);
+  expect(() => run("merge")).toThrow(/Unresolved update attempt/);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
+it.each([1, 2])("rechecks unique maintenance work on scoped merge read %i", async (index) => {
+  const { run, provider, candidate } = scopedReview();
+  await run("review");
+  let calls = 0;
+  provider.pulls = () => ++calls === index ? [candidate, { ...candidate, number: 27 }] : [candidate];
+  expect(() => run("merge")).toThrow(/Ambiguous maintenance work/);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
+it("holds a scoped merge if a verification dispatch receipt is missing", async () => {
+  const { run, provider } = scopedReview();
+  await run("review");
+  rmSync(join(dir, baseSha + ".verification-requested.json"));
+  expect(() => run("merge")).toThrow(/Unresolved update attempt/);
+  expect(provider.merge).not.toHaveBeenCalled();
+});
+
+it("merges a scoped tree after independent reproduction with the same receipts", async () => {
+  const { run, provider } = scopedReview();
+  await run("review");
+  Object.assign(provider, { landed: () => ({ head, tree, baseSha, sha: "c".repeat(40) }) });
+  expect(run("merge")).toMatchObject({ status: "merged", deployed: false });
+  expect(provider.reproduce).toHaveBeenCalledOnce();
+  expect(provider.merge).toHaveBeenCalledOnce();
+});

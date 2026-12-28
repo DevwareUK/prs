@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { UpdateHandoff } from "./update-handoff";
 
 const text = z.string().trim().min(1);
 const timestamp = z.iso.datetime({ offset: true });
@@ -15,6 +16,18 @@ const gap = z.object({
   scope: text,
   reason: text,
   detail: text,
+});
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+export const LockProof = z.strictObject({
+  baseSha256: sha256,
+  candidateSha256: sha256,
+  solverVersion: z.string().regex(/^\d+\.\d+\.\d+$/),
+  solverSha256: sha256.optional(),
+}).refine(value => value.baseSha256 !== value.candidateSha256);
+export type LockProof = z.infer<typeof LockProof>;
+const inventoryGap = gap.extend({
+  impact: z.enum(["infrastructure", "composer-patches"]).optional(),
+  packages: z.array(text).nonempty().optional(),
 });
 const job = z.object({
   status: z.enum(["active", "paused", "unknown"]),
@@ -42,8 +55,16 @@ export const ReleaseCoverageEvidence = z.object({
   version: z.literal(1),
   baseline: z.object({ repository: text, ref: text, revision }),
   startedAt: timestamp,
-  inventoryGaps: z.array(gap).default([]),
-  lockfiles: z.array(lockfileScope.extend({ packageCount: count.nullable() })),
+  workspaces: z.array(z.strictObject({
+    path: lockfileScope.shape.path,
+    location: text,
+    target: lockfileScope.shape.path,
+    name: text,
+    version: text,
+  })).optional(),
+  heldProposals: z.array(UpdateHandoff.shape.updates.element.refine(item => item.exclusions.length > 0)).optional(),
+  inventoryGaps: z.array(inventoryGap).default([]),
+  lockfiles: z.array(lockfileScope.extend({ packageCount: count.nullable(), proof: LockProof.optional() })),
   observations: z.array(z.discriminatedUnion("kind", [
     observation.extend({ kind: z.literal("release"), findings: z.array(finding) }),
     observation.extend({ kind: z.literal("advisory") }),
