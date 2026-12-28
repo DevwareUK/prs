@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "@prs/contracts": "workspace:*",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "tsup": "^8.5.1"
