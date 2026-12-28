@@ -12,8 +12,8 @@ Sites with a trusted v1 verifier can [request checks for ready pull requests](do
 
 Prerequisites:
 
-- Node.js 20 or later
-- pnpm 10.7
+- Node.js 24 LTS (CI uses 24.24.0)
+- pnpm 10.34.10
 - Git
 - GitHub CLI (`gh`), authenticated for GitHub-backed commands; local setup and workflows with both integrations disabled can run without it
 
@@ -23,7 +23,7 @@ From this repository:
 pnpm install
 pnpm build
 cd packages/cli
-pnpm link --global
+pnpm link
 ```
 
 In a target repository:

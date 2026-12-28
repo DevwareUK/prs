@@ -4,7 +4,7 @@ Use this release to run the reviewed PRS bug commands without a development chec
 
 ## Build from reviewed source
 
-Use a clean PRS checkout of the independently reviewed commit, Node.js 20, Git, tar and pnpm 10.7.0. Use the same reviewed tools on both build hosts. Populate the pnpm store from the locked workspace with `pnpm install --frozen-lockfile --ignore-scripts` in a trusted build environment. The release build installs from that cache offline and stops if it is incomplete.
+Use a clean PRS checkout of the independently reviewed commit, Node.js 24.24.0, Git, tar and pnpm 10.34.10. Use the same reviewed tools on both build hosts. Populate the pnpm store from the locked workspace with `pnpm install --frozen-lockfile --ignore-scripts` in a trusted build environment. The release build installs from that cache offline and stops if it is incomplete.
 
 Supply the full lower-case Git revision as `COMMIT`. Choose a new `BUNDLE` path in an existing, operator-owned directory with mode 0700 outside every checkout. Use canonical paths without symlinks throughout.
 
