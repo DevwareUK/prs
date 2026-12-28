@@ -18,14 +18,14 @@ afterEach(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 
-function fixture(ecosystem: "npm" | "composer") {
+function fixture(ecosystem: "npm" | "composer", nested = false) {
   const composer = ecosystem === "composer";
   const path = composer ? "composer.lock" : "package-lock.json";
   const name = composer ? "vendor/cache" : "cache";
   const solverVersion = composer ? "2.11.4" : "11.21.3";
   const lock = (version: string) => JSON.stringify(composer
     ? { packages: [{ name, version }] }
-    : { packages: { "": {}, "node_modules/cache": { version } } });
+    : { packages: { "": {}, [nested ? "node_modules/parent/node_modules/cache" : "node_modules/cache"]: { version } } });
   const before = lock("1.0.0"), after = lock("1.0.1");
   const solver = "#!" + process.execPath + `
     const fs = require("node:fs"), args = process.argv.slice(2);
@@ -33,6 +33,9 @@ function fixture(ecosystem: "npm" | "composer") {
       console.log("${composer ? "Composer version 2.11.4 2026-12-09 16:36:26" : solverVersion}");
       fs.writeFileSync(process.env.HOME + "/version", args.join(" "));
     } else {
+      if (${nested} && args[0] === "update" && args.filter(x => !x.startsWith("--")).join(" ") !== "update cache") {
+        throw Error("Broad npm update would include unrelated packages");
+      }
       fs.writeFileSync(process.env.HOME + "/solver", "yes");
       fs.writeFileSync("${path}", ${JSON.stringify(after)});
     }
@@ -89,4 +92,9 @@ it("rejects a PATH entry symlinking to the source repository even with the expec
   symlinkSync(join(repo, "from-repo"), join(temp, "composer"));
   expect(run).toThrow(/solver path/);
   expect(existsSync(join(temp, "home/version"))).toBe(false);
+});
+
+it("resolves only the named nested package instead of updating unrelated pins", () => {
+  const { run, after } = fixture("npm", true);
+  expect(run().files[0].content).toBe(after);
 });

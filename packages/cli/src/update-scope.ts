@@ -45,7 +45,8 @@ export function workspaceCoverage(report: Report, path: string, now: number, see
   const match = (row: { ecosystem: string; path: string }) => row.ecosystem === "npm" && row.path === path;
   const lock = report.lockfiles.find(match);
   const advisories = report.advisories.filter(match);
-  if (!lock || !lock.checkedCount || !advisories.length || advisories.some((row) =>
+  if (!lock || !lock.checkedCount || advisories.length !== 1 || advisories.some((row) =>
+    row.resultRef === lock.comparison?.resultRef ||
     row.repository !== report.baseline.repository || row.revision !== report.baseline.revision ||
     !row.sources.length || Date.parse(row.observedAt) < Date.parse(report.startedAt) ||
     Date.parse(row.observedAt) > now)) return false;

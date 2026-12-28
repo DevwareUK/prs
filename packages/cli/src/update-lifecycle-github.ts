@@ -9,6 +9,7 @@ import type { Candidate, Provider } from "./update-lifecycle-run";
 export function verifyIssues(plan: Plan, handoff: Buffer, coverage: Buffer, list: (path: string) => any[]) {
   const all = list("issues?state=open&per_page=100").filter((issue) => !issue.pull_request);
   const issues = new Map<number, string>();
+  const bindings: [string, number][] = [];
   const references = new Set<number>();
   const eligible = new Set(plan.updates.map((update) => update.issueKey));
   // A republished extract for just the eligible keys cannot account for an
@@ -27,6 +28,7 @@ export function verifyIssues(plan: Plan, handoff: Buffer, coverage: Buffer, list
       "Missing or conflicting audit issue",
     );
     issues.set(matches[0].number, matches[0].body);
+    bindings.push([issueKey, matches[0].number]);
     if (eligible.has(issueKey)) references.add(matches[0].number);
   }
   for (const [number, body] of issues) {
@@ -42,7 +44,8 @@ export function verifyIssues(plan: Plan, handoff: Buffer, coverage: Buffer, list
       "Missing or changed managed issue evidence",
     );
   }
-  return [...references].sort((a, b) => a - b);
+  const numbers = [...references].sort((a, b) => a - b);
+  return plan.updates.some((edit) => edit.proof) ? { references: numbers, bindings } : numbers;
 }
 
 export function githubProvider(
@@ -153,6 +156,10 @@ export function githubProvider(
       api("git/refs", "POST", { ref: "refs/heads/" + branch, sha: head });
     },
     pulls() {
+      const paths = new Set(updates.map((edit) => edit.path));
+      const audited = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, {repository, baseSha});
+      const related = [...audited.groups.flatMap((group) => group.updates), ...audited.held]
+        .filter((edit) => paths.has(edit.path));
       const current = list("pulls?state=open&per_page=100");
       const history = api("pulls?state=closed&sort=updated&direction=desc&per_page=100");
       requireProof(
@@ -160,7 +167,7 @@ export function githubProvider(
           (p: any) =>
             p.head.ref === branch ||
             (p.merged_at &&
-              updates.some((u) =>
+              related.some((u) =>
                 p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@" + u.targetVersion + " -->"),
               )),
         ),
@@ -171,7 +178,7 @@ export function githubProvider(
           (p) =>
             p.head.ref === policy.branch ||
             p.head.ref.startsWith(policy.branch + "-") ||
-            updates.some((u) => p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@")),
+            related.some((u) => p.body?.includes("<!-- prs:update-pr:" + u.issueKey + "@")),
         )
         .map(identify);
     },

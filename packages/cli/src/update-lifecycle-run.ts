@@ -16,7 +16,7 @@ export type Live = VerificationLive & {
 };
 export type Provider = {
   confirm(): void;
-  issues(): number[];
+  issues(): number[] | { references: number[]; bindings: [string, number][] };
   build(): Commit;
   reproduce(): string;
   branchHead(): string | null;
@@ -113,7 +113,7 @@ export function executeLifecycle(
     provider.confirm();
     const issues = provider.issues();
     requireProof(
-      issues.length > 0 && !provider.pulls().length && !provider.branchHead(),
+      (Array.isArray(issues) ? issues : issues.references).length > 0 && !provider.pulls().length && !provider.branchHead(),
       "Missing issue or existing maintenance work",
     );
     const { head, tree } = provider.build();
@@ -143,7 +143,7 @@ export function executeLifecycle(
       confirm();
       requireProof(!provider.pulls().length, "Existing maintenance pull request");
       log.write("open", { head });
-      provider.open(issues);
+      provider.open(Array.isArray(issues) ? issues : issues.references);
     }
     const pulls = provider.pulls();
     requireProof(
@@ -202,13 +202,16 @@ export function executeLifecycle(
     return { status: "requested", head, number, held };
   }
 
+  const checkDispatch = () => {
+    for (const name of ["review", "review-requested", "verification", "verification-requested"]) {
+      requireProof(log.has(name) && same(log.read(name), candidate), reconcile);
+    }
+  };
   if (mode === "review") {
     const app = reviewer(plan, candidate, auth);
     const inspect = () => {
       requireProof(!log.has("merge"), reconcile);
-      for (const name of ["review", "review-requested", "verification", "verification-requested"]) {
-        requireProof(log.has(name) && same(log.read(name), candidate), reconcile);
-      }
+      checkDispatch();
       current();
       requireProof(same(provider.pulls(), [candidate]), "Ambiguous maintenance work");
       const live = provider.live(candidate);
@@ -252,9 +255,12 @@ export function executeLifecycle(
       current();
       const live = provider.live(candidate);
       const attempt = admit(policy, candidate, live);
-      // A separately operated reviewer may have no local intent. Once this
-      // installation has attempted approval, only its reconciled review counts.
-      if (!log.has("approval") && !log.has("approved")) return { attempt };
+      // Scoped updates depend on an independently reproduced tree. An
+      // external review alone cannot attest to that reproduction.
+      if (updates.some((edit) => edit.proof)) {
+        checkDispatch();
+        requireProof(same(provider.pulls(), [candidate]), "Ambiguous maintenance work");
+      } else if (!log.has("approval") && !log.has("approved")) return { attempt };
       requireProof(log.has("approval") && log.has("approved"), reconcile);
       const reviewer = policy.reviewers[0];
       const intent = { candidate, binding, reviewer, attempt };

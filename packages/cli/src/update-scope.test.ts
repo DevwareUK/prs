@@ -1,3 +1,4 @@
+import { validateReleaseCoverage } from "./release-coverage";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { validateUpdateHandoff } from "./update-handoff";
@@ -94,6 +95,10 @@ it("holds the parent if a linked lock lacks a fresh matching advisory or forms a
   expect(eligible()).toBe(true);
   const advisory = children.find((c: any) => c.kind === "advisory");
   const time = advisory.observedAt;
+  const advisoryRef = advisory.resultRef;
+  advisory.resultRef = children.find((c: any) => c.kind === "release").resultRef;
+  expect(eligible()).toBe(false);
+  advisory.resultRef = advisoryRef;
   advisory.observedAt = "2026-11-26T12:03:00Z";
   expect(eligible()).toBe(false);
   advisory.observedAt = time;
@@ -102,4 +107,25 @@ it("holds the parent if a linked lock lacks a fresh matching advisory or forms a
   receipt.workspaces[0].target = target;
   receipt.observations = receipt.observations.filter((o: any) => o !== advisory);
   expect(eligible()).toBe(false);
+});
+
+it("does not report complete scoped coverage when only release data is complete", () => {
+  const { lock } = fixture();
+  const report = example("coverage");
+  report.lockfiles[0].proof = lock.proof;
+  report.inventoryGaps = [];
+  report.observations = report.observations.filter((row: any) => row.kind === "release");
+  expect(validateReleaseCoverage(report, Date.parse("2026-11-27T12:10:00Z")).status).toBe("incomplete");
+});
+
+it("does not accept duplicate advisory observations for a scoped lock", () => {
+  const { receipt, advisory, edit, run } = fixture();
+  receipt.observations.push(structuredClone(advisory));
+  expect(run().held.find(row => row.package === edit.package)?.reasons).toContain("incomplete-advisory");
+});
+
+it("does not count a release result again as scoped advisory evidence", () => {
+  const { release, advisory, edit, run } = fixture();
+  advisory.resultRef = release.resultRef;
+  expect(run().held.find(row => row.package === edit.package)?.reasons).toContain("incomplete-advisory");
 });

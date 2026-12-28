@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { generateTree, git } from "./update-lifecycle-edits";
-import { validateLock, type Edit, type Plan } from "./update-lifecycle-plan";
+import { hash, validateLock, type Edit, type Plan } from "./update-lifecycle-plan";
 
-const pin: Edit = {
+const unproven: Edit = {
   issueKey: "npm-cache", owner: "web", releasePath: "site", ecosystem: "npm", path: "package-lock.json",
   package: "lru-cache", lockedVersion: "11.6.6", targetVersion: "11.6.8", compatibilityEvidence: "tested",
   risk: "compatible", exclusions: [], state: "pending",
@@ -16,6 +16,14 @@ const lock = (version: string) => ({
   packages: { "": {}, [top]: { version: "5.1.1" }, [nested]: { version, dev: true } },
 });
 
+const pin = { ...unproven, proof: {
+  baseSha256: hash(JSON.stringify(lock(unproven.lockedVersion))),
+  candidateSha256: hash(JSON.stringify(lock(unproven.targetVersion))),
+  solverVersion: "11.21.3",
+}};
+it("does not extend legacy receipts to nested edits", () => {
+  expect(() => validateLock("npm", lock(pin.lockedVersion), lock(pin.targetVersion), [unproven])).toThrow(/proof/);
+});
 it("selects the nested package by name and version and preserves the older root copy", () => {
   validateLock("npm", lock(pin.lockedVersion), lock(pin.targetVersion), [pin]);
 });
@@ -66,10 +74,12 @@ it("re-solves a nested batch in place and checks the resulting install without p
     vi.stubEnv("PATH", temp + ":" + process.env.PATH);
     writeFileSync(join(temp, "npm"), "#!" + process.execPath + `
       const fs = require("node:fs"), assert = require("node:assert/strict");
-      const args = process.argv.slice(2), lock = JSON.parse(fs.readFileSync("package-lock.json"));
+      const args = process.argv.slice(2);
+      if (args[0] === "--version") { console.log("11.21.3"); process.exit(0); }
+      const lock = JSON.parse(fs.readFileSync("package-lock.json"));
       const flags = ["--ignore-scripts", "--no-fund", "--no-audit"];
       if (args[0] === "update") {
-        assert.deepEqual(args, ["update", "--package-lock-only", ...flags]);
+        assert.deepEqual(args, ["update", "--package-lock-only", ...flags, "lru-cache"]);
         lock.packages["${nested}"].version = "${pin.targetVersion}";
         fs.writeFileSync("package-lock.json", JSON.stringify(lock));
       } else {

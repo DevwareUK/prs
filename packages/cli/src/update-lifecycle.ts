@@ -106,15 +106,14 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
   const proposals = [...validated.held, ...validated.groups.flatMap((group) => group.updates)];
   for (const path of new Set(plan.updates.filter((u) => u.proof).map((u) => u.path))) {
     const edits = plan.updates.filter((u) => u.path === path);
-    const patchOwners = discovered.components.flatMap((row) =>
-      row.type === "composer-patch" && row.manifest === path.replace(/composer\.lock$/, "composer.json") &&
-      row.source ? [row.source] : []);
-    const trackedLock = (file: string) => {
-      requireProof(discovered.components.some((row) => row.path === file && row.type === edits[0].ecosystem),
-        "Unknown workspace lock");
-      return command(cwd, "git", ["show", baseSha + ":" + file]);
+    const tracked = (file: string) => {
+      requireProof(discovered.components.some((row) =>
+        (["npm", "composer"].includes(row.type) && (row.path === file || row.manifest === file)) ||
+        (["composer-patch", "patch-lock"].includes(row.type) && row.path === file)),
+      "Unknown tracked dependency file");
+      return command(cwd, "git", ["--no-replace-objects", "cat-file", "blob", baseSha + ":" + file]);
     };
-    const valid = verifyScopedBase(report, edits, trackedLock(path), patchOwners, trackedLock);
+    const valid = verifyScopedBase(report, edits, tracked(path), discovered.components, tracked);
     const disjoint = plan.held.every((item) => {
       const held = proposals.find((edit) => edit.issueKey === item.issueKey);
       return held && allowHeldNeighbour(edits, held, item.reasons);

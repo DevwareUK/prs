@@ -32,7 +32,7 @@ function holdReasons(item: UpdateProposal, coverage: Coverage, now: number) {
   if (!lock || !lock.checkedCount || (lock.status !== "complete" &&
       !(scoped && scopedObservation(lock, lock, item)))) reasons.push("incomplete-release");
   const advisories = coverage.advisories.filter(matches);
-  if (!advisories.length || advisories.some(row =>
+  if (!advisories.length || (scoped && (advisories.length !== 1 || advisories[0].resultRef === lock?.comparison?.resultRef)) || advisories.some(row =>
     row.repository !== coverage.baseline.repository || row.revision !== coverage.baseline.revision ||
     !row.sources.length || ((row.gaps.length || row.checkedCount !== lock?.packageCount) &&
       !(scoped && lock && scopedObservation(lock, row, item))) ||

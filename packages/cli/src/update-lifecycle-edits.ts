@@ -76,7 +76,7 @@ function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv, roots: st
     if (nested) {
       // Installing a nested version by name can overwrite a different root copy.
       // Resolve in place, then validate the entire diff against the requested pins.
-      command(cwd, solver, ["update", ...flags], env);
+      command(cwd, solver, ["update", ...flags, ...edits.map((edit) => edit.package)], env);
     } else {
       const install = ["install", ...flags];
       command(cwd, solver, [...install, ...edits.map((u) => u.package + "@" + u.targetVersion)], env);

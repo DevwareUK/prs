@@ -159,3 +159,21 @@ it("invalidates a scoped extract when a separately filed same-lock exception dis
   input.updates.pop();
   expect(render()).not.toBe(original);
 });
+
+it("binds scoped held keys to their reconciled issue numbers", () => {
+  const { issue, verify, included, excluded, plan } = fixture();
+  plan.updates[0].proof = {baseSha256:"a".repeat(64),candidateSha256:"b".repeat(64),solverVersion:"2.11.4"};
+  const selected = issue(1, included);
+  expect(verify(selected, issue(2, excluded))).not.toEqual(verify(selected, issue(3, excluded)));
+});
+
+it.each(["open","merged"])("holds an overlapping %s PR for a manual same-lock key", (state) => {
+  const { plan, handoff, coverage } = fixture();
+  const key = plan.held[0].issueKey;
+  const pull = { head: {ref:"other-fix"}, body:"<!-- prs:update-pr:" + key + "@2.1.4 -->", merged_at: "2026-11-27" };
+  run.mockImplementation((args:string[]) => args[3].includes("state=open")
+    ? JSON.stringify([state === "open" ? [pull] : []])
+    : JSON.stringify(state === "merged" ? [pull] : []));
+  const provider = githubProvider(".", "", plan, handoff, coverage, () => {});
+  expect(() => provider.pulls()).toThrow(/maintenance/);
+});

@@ -186,6 +186,7 @@ export function npmPinPath(lock: any, edit: Edit) {
   );
   requireProof(matches.length === 1, "Missing or ambiguous npm pin");
   const path = matches[0];
+  requireProof(path === suffix || edit.proof, "Nested npm updates require lock proof");
   const entry = lock.packages[path];
   requireProof(
     /^(?:node_modules\/(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*\/)*$/i.test(path.slice(0, -suffix.length)) &&
