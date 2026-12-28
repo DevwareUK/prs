@@ -148,8 +148,8 @@ describe("built-in token usage rate catalog", () => {
       "claude-sonnet-5", "claude-fable-5", "claude-fable-5.1",
       "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash",
       "mai-code-1-flash", "mai-code-1.1-flash", "grok-4.5", "grok-4.6", "kimi-k2.7-code", "kimi-k3",
-    ].map(model => ["copilot", "github", model]),
-  ] as const)("covers the current %s model %s", (host, provider, model) => {
+    ].map(model => ["copilot", "github", model] as const),
+  ] as const)("covers the current %s/%s model %s", (host, provider, model) => {
     expect(resolveUsageRate({
       host, provider, model,
       usage: { uncachedInputTokens: 10, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 2 },

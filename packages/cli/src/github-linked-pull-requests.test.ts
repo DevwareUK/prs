@@ -45,6 +45,21 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 describe("GitHub operations through the selected CLI account", () => {
+  it("keeps unknown check-run states distinct from pending commit statuses", async () => {
+    respond = endpoint => {
+      if (endpoint.endsWith("/pulls/7")) return {
+        number: 7, title: "Checks", html_url: "https://example.test/pull/7",
+        base: { ref: "main" }, head: { ref: "feature", sha: "abc" },
+      };
+      if (endpoint.includes("/check-runs")) return { check_runs: [{ name: "build", status: "future-state" }] };
+      return { statuses: [{ context: "lint", state: "pending" }] };
+    };
+    expect(await createGitHubRepositoryForge(root).fetchPullRequestChecks(7)).toMatchObject([
+      { name: "build", status: "unknown" },
+      { name: "lint", status: "pending" },
+    ]);
+  });
+
   it("paginates timeline cross-references and preserves open/merged state", async () => {
     const event = (number: number, merged: boolean) => ({ event: "cross-referenced", source: { issue: {
       number, title: `PR ${number}`, html_url: `https://github.com/DevwareUK/prs/pull/${number}`,
@@ -72,6 +87,7 @@ describe("GitHub operations through the selected CLI account", () => {
   it("sends GraphQL variables and preserves GraphQL error messages", async () => {
     respond = () => ({ errors: [{ message: "Thread does not exist" }] });
     const forge = createGitHubRepositoryForge(root);
+    if (!forge.replyToPullRequestReviewThread) throw new Error("GitHub forge must support review thread replies");
     await expect(forge.replyToPullRequestReviewThread("thread-1", "line 1\nline 2")).rejects.toThrow("Thread does not exist");
     expect(requests[0]).toMatchObject({ endpoint: "graphql", body: { variables: { threadId: "thread-1", body: "line 1\nline 2" } } });
   });

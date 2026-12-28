@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createIssueTracker } from "./issue-tracker";
 import { createRepositoryForge } from "./forge";
 import { resolveRepositoryConfig } from "@prs/core";
 
@@ -14,7 +15,6 @@ describe("separate integration contracts", () => {
 });
 
 it("disabled tracker listing blocks without repository or GitHub access", async () => {
-  const { createIssueTracker } = await import("./issue-tracker");
   const tracker = createIssueTracker("/unused", resolveRepositoryConfig({forge: {type: "github"}, issueTracker: {type: "none"}}));
   expect(await tracker.listIssues({actionable: false})).toMatchObject({status: "blocked", reason: "issue-tracker-disabled"});
   await expect(tracker.fetchIssueDetails(373)).rejects.toThrow("issueTracker.type");
