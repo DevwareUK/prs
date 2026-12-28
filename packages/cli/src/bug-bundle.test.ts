@@ -132,6 +132,11 @@ test("reproducible output and standalone bug CLI in an unrelated checkout", () =
   const call = (...args: string[]) => run(other, process.execPath, join(release, cli), ...args);
   expect(JSON.parse(call("bug", "validate", "--file", "observation.json", "--json")).status).toBe("valid");
   expect(call("--help")).toContain("outcome");
+  expect(call("--help")).toContain("batch|batch-verify");
+  expect(() => call("bug", "batch", "--json")).toThrow(/--grant/);
+  expect(() => call("bug", "batch-verify", "--dispatch", "--json")).toThrow(/Unknown option/);
+  expect(() => call("bug", "batch-verify", "--file", "observation.json", "--state-dir", root, "--json"))
+    .toThrow(/Private external repair state/);
   for (const args of [
     ["bug", "merge"],
     ["bug", "review"],

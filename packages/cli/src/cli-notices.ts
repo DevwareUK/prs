@@ -25,6 +25,8 @@ export const TOP_LEVEL_HELP = [
   "Bug reports and repairs:",
   "  prs bug validate --file <path> --json",
   "  prs bug <audit|policy|select|outcome> --file <path> --json",
+  "  prs bug batch --file <manifest> --grant <file> --state-dir <dir> [--publish] --json",
+  "  prs bug batch-verify --file <target> --state-dir <dir> --json",
   "  prs bug <prepare|verify|review|merge> --file <path> --state-dir <dir> [phase options] --json",
   "",
   "Audit:",

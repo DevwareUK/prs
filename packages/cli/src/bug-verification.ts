@@ -23,15 +23,19 @@ function validateTarget(target: BugTarget) {
   );
 }
 
-export function trustedBugPolicy(cwd: string, target: BugTarget) {
-  validateTarget(target);
-  const { repository, baseSha } = target;
+export function checkRepairOrigin(cwd: string, repository: string) {
   const origin = git(cwd, "remote", "get-url", "origin");
   requireProof(
     ["https://github.com/" + repository, "git@github.com:" + repository].includes(origin.replace(/\.git$/, "")) &&
       git(cwd, "remote", "get-url", "--push", "origin") === origin,
     "Foreign repair repository",
   );
+}
+
+export function trustedBugPolicy(cwd: string, target: BugTarget) {
+  validateTarget(target);
+  const { repository, baseSha } = target;
+  checkRepairOrigin(cwd, repository);
   const file = ".prs/bug-policy.json";
   requireProof(/^100(644|755) blob /.test(git(cwd, "ls-tree", baseSha, "--", file)), "Missing repair policy");
   const policy = JSON.parse(git(cwd, "show", baseSha + ":" + file));
@@ -40,7 +44,7 @@ export function trustedBugPolicy(cwd: string, target: BugTarget) {
   return policy;
 }
 
-export function trustedVerification(policy: { verification?: VerificationPolicy; repository: string }) {
+export function trustedVerification(policy: { verification?: Omit<VerificationPolicy, "repository">; repository: string }) {
   const config = policy.verification;
   requireProof(
     config && typeof config.checkApp === "string" && /^[a-z0-9][a-z0-9-]*$/i.test(config.checkApp) &&
@@ -62,7 +66,7 @@ export function bugGitHub(cwd: string, repository: string) {
   };
 }
 
-export function liveRepair(target: BugTarget, api: ReturnType<typeof bugGitHub>) {
+export function liveRepair(target: VerificationCandidate, api: ReturnType<typeof bugGitHub>) {
   const { repository, number, head, baseSha, tree, branch, author } = target;
   const pr = api("pulls/" + number);
   const commit = api("git/commits/" + head);

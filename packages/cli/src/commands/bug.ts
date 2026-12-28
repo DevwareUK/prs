@@ -1,3 +1,4 @@
+import { batchBug, verifyBugBatch } from "../bug-batch";
 import { outcomeBug } from "../bug-outcome";
 import { reviewBug, mergeBug } from "../bug-merge";
 import { candidateBug } from "../bug-candidate";
@@ -19,6 +20,8 @@ export function decodeObservation(value: unknown, repository: string) {
 
 export function runBug(args: string[], cwd: string) {
   const [phase, ...flags] = args;
+  if (phase === "batch") return batchBug(flags, cwd);
+  if (phase === "batch-verify") return verifyBugBatch(flags, cwd);
   if (phase === "outcome") return outcomeBug(flags, cwd);
   if (phase === "prepare") return candidateBug(flags, cwd);
   if (phase === "review") return reviewBug(flags, cwd);

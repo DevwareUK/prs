@@ -103,7 +103,7 @@ function verifyTests(cwd: string, packet: ProfileEvidence, diff: { path: string 
 
 export const closingReference =
   /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/i;
-type Target = { repository: string; branch: string; head: string; baseSha: string; issue: number };
+type Target = { repository: string; branch: string; head: string; baseSha: string };
 type Publication = { author: string; title: string; body: string };
 type Pull = {
   number: number;
