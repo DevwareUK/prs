@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "repository": "example/commerce",
+  "baseSha": "d283b5b48d70e6a4d6a1eb99c4e087dcc1c33251",
+  "coverageSha256": "cc05fbd8e1532c9e2a0e69addc3c455a933459ff36f2f66b18e74b1bde79b6f9",
+  "updates": [
+    {
+      "issueKey": "composer:drupal/graphql_core_schema:1",
+      "owner": "web",
+      "releasePath": "site",
+      "ecosystem": "composer",
+      "path": "composer.lock",
+      "package": "drupal/graphql_core_schema",
+      "lockedVersion": "1.0.29",
+      "targetVersion": "1.0.30",
+      "compatibilityEvidence": "Synthetic Drupal compatibility evidence.",
+      "risk": "compatible",
+      "exclusions": [],
+      "state": "pending"
+    },
+    {
+      "issueKey": "npm:example-dependency:1",
+      "owner": "web",
+      "releasePath": "site",
+      "ecosystem": "npm",
+      "path": "assets/package-lock.json",
+      "package": "example-dependency",
+      "lockedVersion": "1.0.0",
+      "targetVersion": "1.0.1",
+      "compatibilityEvidence": "Synthetic npm compatibility evidence.",
+      "risk": "compatible",
+      "exclusions": [],
+      "state": "pending"
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { expectArtifactContract } from "./agent-skill-artifact-contract.test-support";
 import { validateAgentSkillParity } from "./agent-parity";
 
-const EXPECTED_SKILLS = ["prs", "prs-create", "prs-finish", "prs-issue", "prs-orchestrate", "prs-pr", "prs-update-audit"];
+const EXPECTED_SKILLS = ["prs", "prs-bug-audit", "prs-bug-fix", "prs-create", "prs-finish", "prs-issue", "prs-orchestrate", "prs-pr", "prs-update-audit"];
 const REQUIRED_SAFEGUARDS = ["artifact-locality", "staged-only-finalization"];
 const GITHUB_CREDENTIAL_STORE_RECOVERY = `## GitHub credential-store recovery
 
@@ -114,6 +114,10 @@ describe("three-host Agent Skills parity", () => {
   });
 
   it.each([
+    ["prs-update-audit", "## Update handoff", /prs audit inventory/, "manually list pins", "prs-update-audit: missing update handoff instructions"],
+    ["prs-update-audit", "## Update handoff", /prs audit evidence/, "skip evidence", "prs-update-audit: missing update handoff instructions"],
+    ["prs-update-audit", "## Update handoff", /prs audit update/, "skip review", "prs-update-audit: missing update handoff instructions"],
+    ["prs-update-audit", "## Update handoff", /prs audit validate-handoff/, "skip validation", "prs-update-audit: missing update handoff instructions"],
     ["prs-update-audit", "## JDI publication", /An explicit .* authorizes publication/, "Any audit request authorizes publication", "prs-update-audit: missing project-bound JDI authorization"],
     ["prs-update-audit", "## Interactive publication", /Obtain one explicit user approval of the exact packet and targets before any remote write\./, "Publish the packet immediately.", "prs-update-audit: missing interactive approval instructions"],
     ["prs-create", "## Update-audit JDI handoff", /only for an explicit .* same named project/, "whenever the operator runs an audit", "prs-create: missing scoped update-audit JDI handoff"],

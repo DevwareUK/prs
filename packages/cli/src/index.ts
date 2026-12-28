@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { runBug } from "./commands/bug";
 import { getCliArgs, getDefaultRepoRoot, getIssueTracker } from "./cli-context";
 import { TOP_LEVEL_HELP } from "./cli-notices";
 import { promptForLine } from "./cli-prompts";
@@ -16,7 +17,7 @@ export { parseSkillsCommandArgs } from "./commands/skills";
 export { parsePrsToolCommandArgs } from "./prs-tool-command";
 export { parseSetupCommandArgs };
 
-const SUPPORTED_COMMANDS = new Set(["setup", "audit", "issue", "skills", "tool"]);
+const SUPPORTED_COMMANDS = new Set(["bug", "setup", "audit", "issue", "skills", "tool"]);
 
 export async function run(): Promise<void> {
   const args = getCliArgs();
@@ -27,6 +28,10 @@ export async function run(): Promise<void> {
   }
   if (!SUPPORTED_COMMANDS.has(command)) {
     throw new Error(`Unknown command: ${command}.\n\n${TOP_LEVEL_HELP}`);
+  }
+  if (command === "bug") {
+    console.log(JSON.stringify(await runBug(args.slice(1), getDefaultRepoRoot())));
+    return;
   }
   if (command === "setup") {
     const setup = parseSetupCommandArgs(args);

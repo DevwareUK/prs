@@ -1,4 +1,4 @@
-import { AUDIT_COVERAGE_USAGE } from "./commands/audit";
+import { AUDIT_COVERAGE_USAGE, AUDIT_HANDOFF_USAGE, DAILY_USAGE } from "./commands/audit";
 
 export const TOP_LEVEL_HELP = [
   "prs",
@@ -22,8 +22,17 @@ export const TOP_LEVEL_HELP = [
   "  prs tool pr list [--actionable] --json",
   "  prs tool pr ready <pr-number> [--unattended|--auto|--jdi] --json",
   "",
+  "Bug reports and repairs:",
+  "  prs bug validate --file <path> --json",
+  "  prs bug <audit|policy|select|outcome> --file <path> --json",
+  "  prs bug batch --file <manifest> --grant <file> --state-dir <dir> [--publish] --json",
+  "  prs bug batch-verify --file <target> --state-dir <dir> --json",
+  "  prs bug <prepare|verify|review|merge> --file <path> --state-dir <dir> [phase options] --json",
+  "",
   "Audit:",
   `  ${AUDIT_COVERAGE_USAGE}`,
+  `  ${AUDIT_HANDOFF_USAGE}`,
+  ...DAILY_USAGE.map(usage => "  " + usage),
   "  prs tool token-usage render --file <path> --output <path> --json",
   "  prs tool token-usage capture --host <codex|claude-code|copilot> --output <path> [--session <id>] [--source <path>] [--since <ISO>] --json",
   "  prs audit publish (--issue <number>|--pr <number>) --file <path> --section <name>",

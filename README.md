@@ -6,6 +6,8 @@ The agent does the reasoning and implementation. `prs` provides the repeatable l
 
 The repository does not execute a model, require an AI-provider API key, or distribute GitHub Actions. Codex, Claude Code, and GitHub Copilot can all call the same local JSON tools. Issue tracking and repository collaboration use separate integrations. GitHub is currently supported for both: the issue tracker owns issues, hierarchy and issue artifacts; the forge owns pull requests, reviews and checks.
 
+Sites with a trusted v1 verifier can [request checks for ready pull requests](docs/ordinary-pr-verification.md) independently of the update audit. The site workflow runs `node packages/cli/scripts/verify-pr/run.mjs` from a pinned PRS revision with a scoped job token and site verifier pins.
+
 ## Install
 
 Prerequisites:
@@ -67,6 +69,29 @@ Completed agent workflows keep small run records and clean their confirmed dispo
 In a PRS-configured checkout, invoke the `prs-update-audit` skill in Codex, Claude Code or GitHub Copilot. The agent checks tracked pins and documented runtime inventory, runs fresh release comparisons for all tracked lockfiles, and verifies advisories independently. It validates release evidence with `prs audit validate-coverage --file <path> --json`, reports incomplete scopes alongside verified findings, and compares candidates against existing issues, PRs and scheduled work. It prioritizes confirmed security fixes and shows a single approval packet for any proposed GitHub changes.
 
 Invoke the skill as `prs-update-audit --jdi` to authorize publication of the verified backlog for the selected project. A host schedule can run it daily when you explicitly authorize the same invocation for a named project and bind the schedule to that checkout. An identical rerun compares live issues, comments and labels and skips matching writes. The audit keeps evidence and retry receipts under `.prs/runs` and reports gaps alongside its results.
+
+A [scoped lock proof](docs/cli-reference.md#partial-coverage-for-lock-only-updates) lets verified npm and Composer updates proceed alongside unrelated audit gaps. Keep all exceptions visible. Preparation and independent review must use matching operator-installed tools and reproduce the audited lock bytes. Preview with `prs audit update` to see eligible and held packages before any write.
+
+After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh your host with `prs skills install codex` (or `claude-code` or `copilot`). Run `prs skills validate --json` before enabling a consumer. Local `prs audit validate-handoff` checks the [daily update handoff](docs/cli-reference.md#update-handoff) against its coverage file and independently supplied repository and base SHA. PRS handles the [daily update lifecycle](docs/cli-reference.md#daily-update-lifecycle) through verified merge. Separate authorisations control publication, coding, verification requests and merging. No PRS command in this workflow schedules or dispatches a deployment.
+
+| Record | Maintainer | Purpose |
+| --- | --- | --- |
+| `.prs/inventory.lock.json` | PRS, reviewed in Git | Where dependency declarations and pins live |
+| `.prs/update-policy.json` | Repository maintainers | Which changes, checks, verification pins and reviewers are permitted |
+| `.prs/runs/<run>/` | Audit host | Raw, private evidence for the exact revision |
+| Managed issue evidence | PRS | Human-readable findings and sanitised coverage and proposal extracts alongside the specification and plan |
+
+`prs audit inventory` also looks under `scripts/` for literal SHA-256 image pins in shell assignments, embedded `image:` lines and top-level JavaScript variable declarations. In GitHub workflows and composite actions it checks literal shell assignments, including Bash array entries, inside step `run` blocks. Invalid Actions YAML containing a full digest is flagged for review. It reads the selected commit without running scripts. A file gets one entry per image repository, even when it retains multiple historical digests. Tag and digest changes alone leave the lock unchanged. Check the source for the active version. Computed references need separate review.
+
+Before enabling automatic merges, pin the trusted worker image and verification policy in the reviewed base commit. The [verification provider contract](docs/cli-reference.md#verification-provider-contract) requires one attempt ID across all required checks and both merge eligibility reads. Disabled policies and preparation-only projects can omit these pins.
+
+For npm updates, PRS restores the original manifest and lockfile root after selecting versions, then runs a script-free lockfile-only install and a dry-run clean install. Preparation and independent review both reject changes to install flags, including a development dependency becoming a production dependency.
+
+For independent GitHub App review, put the App login (for example, `example-reviewer[bot]`) in `reviewers` and connect its review workflow to the existing `prs-update-verification` dispatch. `prs audit update --verify` requests human reviewers directly. To require the App's approval, list only that App. The dispatch alone never authorises a merge.
+
+A trusted runner can use [`prs audit update --review`](docs/cli-reference.md#independent-app-review) after both checks pass. It independently rebuilds Composer and npm lockfiles from the audited base and approves only the prepared commit. Supply the dedicated App installation token only to this phase through `PRS_REVIEW_TOKEN`. Both legacy and stateless `ghs_` tokens are accepted. Pass the token unchanged, without whitespace or a `Bearer` prefix. Merging remains a separate operation.
+
+The example JSON files in `docs/examples/` are synthetic test data. Each audit collects fresh evidence. The same PRS workflow can use an independent verification provider without installing DSM.
 
 ## Workflow
 
@@ -142,6 +167,10 @@ prs tool pr list [--actionable] --json
 prs tool pr ready <pr-number> [--unattended|--auto|--jdi] --json
 
 prs audit validate-coverage --file <path> --json
+prs audit validate-handoff --file <path> --coverage <path> --repository <owner/repo> --base-sha <sha> --json
+prs audit inventory --base-sha <sha> [--write] --json
+prs audit evidence (--issue <number>|--draft-file <path>) --file <handoff> --coverage <path> --base-sha <sha> [--publish] --json
+prs audit update --file <handoff> --coverage <path> [--state-dir <private-directory>] [--prepare|--verify|--review|--merge] --json
 prs audit publish (--issue <number>|--pr <number>) --file <path> --section <name>
                   [--local-run <path>] [--media-manifest <path>]
 prs tool token-usage render --file <path> --output <path> --json
@@ -226,3 +255,25 @@ pnpm test
 ```
 
 The focused parity command validates the identical Codex, Claude Code, and GitHub Copilot skill installations plus the lifecycle evidence contract. The sole repository workflow, `.github/workflows/test.yml`, runs all of these checks for pull requests. It is repository CI, not a distributed `prs` action.
+
+## Bug reports
+
+For an isolated PR-only worker, [build and verify the standalone toolkit](docs/bug-bundle.md) with `node scripts/bug-bundle.mjs build --commit "$COMMIT" --output "$BUNDLE"`. Verification and installation require a separately approved commit and SHA-256 pin. The toolkit includes the two bug skills and excludes setup, global installation, review and merge.
+
+Use `prs bug validate --file observation.json --json` in a GitHub checkout to validate a [manual report or monitor record](docs/cli-reference.md#bug-reports) offline. Validation confers no write permissions.
+
+Preview an explicit policy fixture with `prs bug policy --file case.json --json`. See [bug policy](docs/setup-configuration.md#bug-policy).
+
+Use `prs-bug-audit` and `prs bug audit --file observation.json --json` for read-only GitHub triage. Explicit authority is required for publication.
+
+Select a qualifying repair with `prs bug select --file candidates.json --json`. Claiming work requires a separate grant and private journal.
+
+Use [prs bug verify](docs/bug-verification.md) to request or inspect protected checks for a single repair PR independently from dependency updates.
+
+Use `prs-bug-fix` and [prs bug prepare](docs/bug-publication.md) to check regression evidence and open a non-closing PR for human review.
+
+For independent low-risk repairs, preview [one reviewed batch per repository and policy day](docs/bug-publication.md#publishing-a-batch) with `prs bug batch --file MANIFEST --grant FILE --state-dir DIR --json`. Only a separate approval for the exact preview permits `--publish`. Check the returned target with `prs bug batch-verify --file TARGET --state-dir DIR --json`. Batch inspection never requests another hosted run.
+
+Use [prs bug review and prs bug merge](docs/bug-merge.md) for independently qualified changes. Automatic merging is disabled by default.
+
+Validate project evidence with `prs bug outcome --file observation.json --json`. [Outcome recording](docs/cli-reference.md#repair-outcomes) is separate from merging and releasing.

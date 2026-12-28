@@ -28,7 +28,7 @@ describe.each(["codex", "claude-code", "copilot"] as const)("%s PR skill migrati
     const previous = JSON.parse(currentManifest);
     previous.skills = previous.skills.filter((skill: { name: string }) => !["prs-pr", "prs-update-audit"].includes(skill.name));
     writeFileSync(manifestPath, JSON.stringify(previous));
-    expect(installAgentSkills({ host, home, sourceRoot }).installed).toHaveLength(5);
+    expect(installAgentSkills({ host, home, sourceRoot }).installed).toHaveLength(7);
 
     writeFileSync(manifestPath, currentManifest);
     const upgraded = installAgentSkills({ host, home, sourceRoot });
@@ -62,7 +62,7 @@ describe("Codex Agent Skills installer", () => {
   it("finds the repository canonical pack without a source override", () => {
     const root = mkdtempSync(join(tmpdir(), "prs-codex-default-source-"));
     const result = installAgentSkills({ host: "codex", home: join(root, "home") });
-    expect(result.installed).toHaveLength(7);
+    expect(result.installed).toHaveLength(9);
   });
 
   it("installs the canonical files unchanged under the shared skills root", () => {
@@ -71,10 +71,10 @@ describe("Codex Agent Skills installer", () => {
     const result = installAgentSkills({ host: "codex", home, sourceRoot });
 
     expect(result.targetRoot).toBe(join(home, ".agents", "skills"));
-    expect(result.installed).toHaveLength(7);
+    expect(result.installed).toHaveLength(9);
     expect(result.updated).toEqual([]);
     expect(result.skipped).toEqual([]);
-    for (const name of ["prs", "prs-create", "prs-issue", "prs-finish", "prs-orchestrate", "prs-pr", "prs-update-audit"]) {
+    for (const name of ["prs", "prs-bug-audit", "prs-bug-fix", "prs-create", "prs-issue", "prs-finish", "prs-orchestrate", "prs-pr", "prs-update-audit"]) {
       expect(readFileSync(join(result.targetRoot, name, "SKILL.md"), "utf8")).toBe(
         readFileSync(join(sourceRoot, "skills", name, "SKILL.md"), "utf8")
       );
@@ -87,7 +87,7 @@ describe("Codex Agent Skills installer", () => {
     const { home, sourceRoot } = fixture();
     const first = installAgentSkills({ host: "codex", home, sourceRoot });
     const second = installAgentSkills({ host: "codex", home, sourceRoot });
-    expect(second.unchanged).toHaveLength(7);
+    expect(second.unchanged).toHaveLength(9);
 
     const managedFile = join(first.targetRoot, "prs", "SKILL.md");
     writeFileSync(managedFile, `${readFileSync(managedFile, "utf8")}\ncustom note\n`);
@@ -115,7 +115,7 @@ describe("Codex Agent Skills installer", () => {
       `${JSON.stringify({ version: 1, host: "codex", skills: state.skills }, null, 2)}\n`
     );
 
-    expect(installAgentSkills({ host: "codex", home, sourceRoot }).unchanged).toHaveLength(7);
+    expect(installAgentSkills({ host: "codex", home, sourceRoot }).unchanged).toHaveLength(9);
   });
 
   it("protects an untracked custom collision", () => {
@@ -178,8 +178,8 @@ describe("Claude Code Agent Skills installer", () => {
 
     expect(result.host).toBe("claude-code");
     expect(result.targetRoot).toBe(join(home, ".claude", "skills"));
-    expect(result.installed).toHaveLength(7);
-    for (const name of ["prs", "prs-create", "prs-issue", "prs-finish", "prs-orchestrate", "prs-pr", "prs-update-audit"]) {
+    expect(result.installed).toHaveLength(9);
+    for (const name of ["prs", "prs-bug-audit", "prs-bug-fix", "prs-create", "prs-issue", "prs-finish", "prs-orchestrate", "prs-pr", "prs-update-audit"]) {
       expect(readFileSync(join(result.targetRoot, name, "SKILL.md"), "utf8")).toBe(
         readFileSync(join(sourceRoot, "skills", name, "SKILL.md"), "utf8")
       );
@@ -213,7 +213,7 @@ describe("GitHub Copilot Agent Skills installer", () => {
     expect(copilot.host).toBe("copilot");
     expect(copilot.targetRoot).toBe(codex.targetRoot);
     expect(copilot.installed).toEqual([]);
-    expect(copilot.unchanged).toHaveLength(7);
+    expect(copilot.unchanged).toHaveLength(9);
     const state = JSON.parse(
       readFileSync(join(copilot.targetRoot, ".prs-managed-skills.json"), "utf8")
     ) as { hosts: string[] };
