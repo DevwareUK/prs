@@ -38,21 +38,22 @@ function hasReadyIssueLabel(issue: ActionableIssue): boolean {
   return issue.labels.some((label) => READY_ISSUE_LABELS.has(label.toLowerCase()));
 }
 
-function issueScore(issue: ActionableIssue, currentUser: string): number {
+function issueScore(issue: ActionableIssue, currentUser?: string): number {
   let score = 0;
-  if (issue.assignees.includes(currentUser)) score += 100;
+  if (currentUser && issue.assignees.includes(currentUser)) score += 100;
   if (issue.hasPrsPlan) score += 80;
-  if (issue.author === currentUser) score += 60;
+  if (currentUser && issue.author === currentUser) score += 60;
   if (hasReadyIssueLabel(issue)) score += 40;
   return score;
 }
 
-function pullRequestScore(pr: ActionablePullRequest, currentUser: string): number {
+function pullRequestScore(pr: ActionablePullRequest, currentUser?: string): number {
   let score = 0;
   if (pr.hasConflicts) score += 120;
   if (pr.hasFailedChecks) score += 110;
   if (pr.hasUnresolvedReviewComments) score += 100;
   if (pr.hasPrsTestSuggestions) score += 90;
+  if (!currentUser) return score;
   if (pr.reviewRequestedFrom.includes(currentUser)) score += 80;
   if (pr.assignees.includes(currentUser)) score += 70;
   if (pr.author === currentUser) score += 60;
@@ -75,17 +76,11 @@ function compareByScoreThenUpdatedAt<T extends { updatedAt: string }>(
 
 export function filterActionableIssuesForUser(
   issues: ActionableIssue[],
-  currentUser: string
+  currentUser?: string
 ): ActionableIssue[] {
   return issues
     .filter((issue) => !issue.hasLinkedOpenPullRequest)
-    .filter(
-      (issue) =>
-        issue.assignees.includes(currentUser) ||
-        issue.author === currentUser ||
-        issue.hasPrsPlan ||
-        hasReadyIssueLabel(issue)
-    )
+    .filter((issue) => issueScore(issue, currentUser) > 0)
     .sort((left, right) =>
       compareByScoreThenUpdatedAt(
         left,
@@ -98,7 +93,7 @@ export function filterActionableIssuesForUser(
 
 export function filterActionablePullRequestsForUser(
   pullRequests: ActionablePullRequest[],
-  currentUser: string
+  currentUser?: string
 ): ActionablePullRequest[] {
   return pullRequests
     .filter((pr) => pullRequestScore(pr, currentUser) > 0)

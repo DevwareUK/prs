@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { IssuePullRequestLinks } from "./issue-pr-links";
 import { contextIssueTool } from "./issue-context-tool";
 
 describe("contextIssueTool", () => {
@@ -33,14 +34,6 @@ describe("contextIssueTool", () => {
         url: "https://github.com/DevwareUK/prs/issues/324#issuecomment-11",
         updatedAt: "2026-08-27T10:01:00Z",
       })),
-      fetchIssueLinkedPullRequests: vi.fn(async () => [
-        {
-          number: 400,
-          title: "Implement workflow contract",
-          url: "https://github.com/DevwareUK/prs/pull/400",
-          state: "open" as const,
-        },
-      ]),
       fetchIssueParent: vi.fn(async () => ({
         id: 300,
         number: 300,
@@ -53,7 +46,19 @@ describe("contextIssueTool", () => {
       }]),
     };
 
-    await expect(contextIssueTool({ issueNumber: 324, tracker, links: {findLinkedPullRequests: async () => ({status: "available", pullRequests: await tracker.fetchIssueLinkedPullRequests(324)}), formatClosingReference: () => "#324"} })).resolves.toEqual({
+    const links = {
+      findLinkedPullRequests: vi.fn<IssuePullRequestLinks["findLinkedPullRequests"]>().mockResolvedValue({
+        status: "available",
+        pullRequests: [{
+          number: 400,
+          title: "Implement workflow contract",
+          url: "https://github.com/DevwareUK/prs/pull/400",
+          state: "open",
+        }],
+      }),
+      formatClosingReference: () => "#324",
+    };
+    await expect(contextIssueTool({ issueNumber: 324, tracker, links })).resolves.toEqual({
       status: "ready",
       repository: {
         owner: "DevwareUK",
@@ -104,7 +109,8 @@ describe("contextIssueTool", () => {
     expect(tracker.fetchIssueDetails).toHaveBeenCalledOnce();
     expect(tracker.fetchIssueComments).toHaveBeenCalledOnce();
     expect(tracker.fetchIssuePlanComment).toHaveBeenCalledOnce();
-    expect(tracker.fetchIssueLinkedPullRequests).toHaveBeenCalledOnce();
+    expect(links.findLinkedPullRequests).toHaveBeenCalledOnce();
+    expect(links.findLinkedPullRequests).toHaveBeenCalledWith(tracker.getIssueReference(324));
     expect(tracker.fetchIssueParent).toHaveBeenCalledOnce();
     expect(tracker.fetchIssueChildren).toHaveBeenCalledOnce();
   });
@@ -117,17 +123,18 @@ describe("contextIssueTool", () => {
       fetchIssueDetails: vi.fn(),
       fetchIssueComments: vi.fn(),
       fetchIssuePlanComment: vi.fn(),
-      fetchIssueLinkedPullRequests: vi.fn(),
       fetchIssueParent: vi.fn(),
       fetchIssueChildren: vi.fn(),
     };
 
-    await expect(contextIssueTool({ issueNumber: 324, tracker, links: {findLinkedPullRequests: async () => ({status: "available", pullRequests: await tracker.fetchIssueLinkedPullRequests(324)}), formatClosingReference: () => "#324"} })).resolves.toEqual({
+    const links = { findLinkedPullRequests: vi.fn(), formatClosingReference: () => "#324" };
+    await expect(contextIssueTool({ issueNumber: 324, tracker, links })).resolves.toEqual({
       status: "blocked",
       message: "Issue tracker support is disabled by .prs/config.json.",
       nextAction: "configure-issue-tracker",
     });
     expect(tracker.fetchIssueDetails).not.toHaveBeenCalled();
+    expect(links.findLinkedPullRequests).not.toHaveBeenCalled();
   });
 });
 

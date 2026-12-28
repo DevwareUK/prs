@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { loadRepositoryConfig, loadResolvedRepositoryConfig } from "./config";
+import { loadLocalRepositoryConfig, loadRepositoryConfig, loadResolvedRepositoryConfig } from "./config";
 
 describe("repository config loading", () => {
   it("loads deterministic configuration", () => {
@@ -26,8 +26,7 @@ describe("repository config loading", () => {
   });
 });
 
-it("loads a trimmed local account without changing shared configuration", async () => {
-  const { loadLocalRepositoryConfig } = await import("./config");
+it("loads a trimmed local account without changing shared configuration", () => {
   const root = mkdtempSync(join(tmpdir(), "prs-local-config-"));
   mkdirSync(join(root, ".prs"));
   writeFileSync(join(root, ".prs/config.json"), JSON.stringify({ baseBranch: "develop" }));

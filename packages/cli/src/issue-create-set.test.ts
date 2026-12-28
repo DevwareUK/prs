@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { IssueTracker } from "./issue-tracker";
+import { resolveRepositoryConfig } from "@prs/core";
+import { createIssueTracker, type IssueTracker } from "./issue-tracker";
 import { createIssueDraftSetWithRecords } from "./workflows/issue/create-set";
 import { publishLinkedIssueArtifacts } from "./workflows/issue/artifacts";
 import { formatIssueDraftSetPreview, loadIssueDraftSet } from "./workflows/issue/draft-set";
@@ -16,13 +17,15 @@ describe("deterministic linked issue creation", () => {
       url: `https://example.test/issues/${number}`,
       status: "created" as const,
     }));
-    const updateIssue = vi.fn(async (issueNumber: number, title: string) => ({
+    const updateIssue = vi.fn<IssueTracker["updateIssue"]>(async (issueNumber, title) => ({
       number: issueNumber,
       title,
       url: `https://example.test/issues/${issueNumber}`,
       status: "created" as const,
     }));
-    const tracker = { createOrReuseIssue, updateIssue } as unknown as IssueTracker;
+    const tracker = createIssueTracker("/unused", resolveRepositoryConfig({ issueTracker: { type: "none" } }));
+    tracker.createOrReuseIssue = createOrReuseIssue;
+    tracker.updateIssue = updateIssue;
 
     const result = await createIssueDraftSetWithRecords({
       tracker,
@@ -30,14 +33,19 @@ describe("deterministic linked issue creation", () => {
       forcePrsManaged: true,
       issueSet: {
         mode: "multiple",
+        orchestration: { mode: "flat", reason: "Two peers linked by a dependency" },
         linkingStrategy: "One orchestrated migration",
         issues: [
           {
             id: "contract", draftFilePath: "contract.md", title: "Contract", body: "Contract body",
+            specFilePath: "contract-spec.md", planFilePath: "contract-plan.md",
+            specMarkdown: "# Contract spec", planMarkdown: "# Contract plan",
             dependsOn: [], blocks: ["adapter"], related: [],
           },
           {
             id: "adapter", draftFilePath: "adapter.md", title: "Adapter", body: "Adapter body",
+            specFilePath: "adapter-spec.md", planFilePath: "adapter-plan.md",
+            specMarkdown: "# Adapter spec", planMarkdown: "# Adapter plan",
             dependsOn: ["contract"], blocks: [], related: [],
           },
         ],

@@ -1,3 +1,4 @@
+import type { TokenUsage, UsageEvent } from "@prs/contracts";
 import { describe, expect, it } from "vitest";
 import { aggregateUsageEvents } from "./token-usage-aggregate";
 import { priceUsage } from "./token-usage-pricing";
@@ -5,7 +6,7 @@ import { summarizeUsageByModel } from "./token-usage-summary";
 import { makeEvent, makeRate } from "./token-usage.test-support";
 
 const rate = makeRate();
-function request(eventId: string, requestId: string, usage: Parameters<typeof makeEvent>[0]["usage"], overrides: Parameters<typeof makeEvent>[0] = {}) {
+function request(eventId: string, requestId: string, usage: TokenUsage, overrides: Partial<UsageEvent> = {}) {
   return makeEvent({
     eventId,
     measurementKind: "provider-request",

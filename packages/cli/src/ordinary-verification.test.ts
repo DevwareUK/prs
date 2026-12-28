@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { requestVerification } from "../scripts/verify-pr/index.mjs";
+import { requestVerification, type VerificationEvent } from "../scripts/verify-pr/index.mjs";
 
 const repo = "example/shop",
   base = "a".repeat(40),
@@ -58,7 +58,7 @@ function fixture() {
     head: { ref: "feature/new", repo: { ...repository }, sha: head },
     base: { ref: "main", sha: base, repo: { ...repository } },
   };
-  const event: any = { action: "opened", number: 7, repository, pull_request: structuredClone(pull) };
+  const event: VerificationEvent = { action: "opened", number: 7, repository, pull_request: structuredClone(pull) };
   const checks = request.checks.map((name) => ({
     name,
     head_sha: head,

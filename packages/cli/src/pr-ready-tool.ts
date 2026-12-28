@@ -280,11 +280,6 @@ function ensureSuccess(result: PrReadyRunCommandResult, message: string): void {
   }
 }
 
-function isBranchCheckedOutInAnotherWorktree(result: PrReadyRunCommandResult): boolean {
-  const output = `${result.stderr}\n${result.stdout}`;
-  return /already checked out at|is already used by worktree/i.test(output);
-}
-
 function extractCheckedOutWorktreePath(result: PrReadyRunCommandResult): string | undefined {
   const output = `${result.stderr}\n${result.stdout}`;
   return output.match(/already checked out at '([^']+)'/i)?.[1];
@@ -338,14 +333,8 @@ function checkoutPullRequestBranch(
 
   const checkoutResult = git(runCommand, repoRoot, ["checkout", pullRequest.headRefName]);
   if (checkoutResult.status !== 0) {
-    if (isBranchCheckedOutInAnotherWorktree(checkoutResult)) {
-      const worktreePath = extractCheckedOutWorktreePath(checkoutResult);
-      if (!worktreePath) {
-        ensureSuccess(
-          checkoutResult,
-          `Failed to check out PR branch "${pullRequest.headRefName}".`
-        );
-      }
+    const worktreePath = extractCheckedOutWorktreePath(checkoutResult);
+    if (worktreePath) {
       removeCleanBlockingWorktree(
         runCommand,
         repoRoot,
