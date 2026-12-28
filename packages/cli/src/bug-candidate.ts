@@ -1,4 +1,4 @@
-import { BugHandoffV1, BugGrant, bugDigest, bugKey, bugSha } from "@prs/contracts";
+import { BugHandoffV1, type BugHandoff, BugGrant, bugDigest, bugKey, bugSha } from "@prs/contracts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -101,7 +101,7 @@ function verifyTests(cwd: string, packet: ProfileEvidence, diff: { path: string 
   return hash(JSON.stringify({ regression, testPaths, testCommand, isolated, offline }));
 }
 
-const closingReference =
+export const closingReference =
   /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s*(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/i;
 type Target = { repository: string; branch: string; head: string; baseSha: string; issue: number };
 type Publication = { author: string; title: string; body: string };
@@ -137,30 +137,19 @@ export function reconcilePull(rows: Pull[], t: Target, expected: Publication) {
   return p.number;
 }
 
-export async function candidateBug(flags: string[], cwd: string) {
-  const { values: v, tokens } = parseArgs({
-    args: flags,
-    tokens: true,
-    options: {
-      file: { type: "string" },
-      grant: { type: "string" },
-      "state-dir": { type: "string" },
-      publish: { type: "boolean" },
-      json: { type: "boolean" },
-    },
-  });
-  const state = v["state-dir"];
-  requireProof(
-    v.file && v.grant && state && v.json && tokens.length === Object.keys(v).length,
-    "Expected --file PACKET --grant FILE --state-dir DIR [--publish] --json",
-  );
-  const { file, grant: grantFile } = v;
-  const packet = readPrivate(cwd, file);
+const repairGrant = BugGrant.extend({ handoffDigest: bugDigest });
+export type RepairGrant = ReturnType<typeof repairGrant.parse>;
+export type CandidatePacket = ProfileEvidence & {
+  handoff: BugHandoff;
+  attempt: string;
+  publication?: { author: string; body: string };
+};
+
+export function validateRepair(cwd: string, state: string, packet: CandidatePacket, scope: RepairGrant) {
   const handoff = BugHandoffV1.parse(packet.handoff),
     { issue, observation } = handoff;
   const { repository, baseSha } = observation;
-  const readScope = () => BugGrant.extend({ handoffDigest: bugDigest }).parse(readPrivate(cwd, grantFile));
-  const { handoffDigest, ...grant } = readScope();
+  const { handoffDigest, ...grant } = repairGrant.parse(scope);
   requireProof(handoffDigest === hash(JSON.stringify(handoff)), "Unapproved repair handoff");
   const { head } = packet.regression;
   const policy = readBugPolicy(cwd, baseSha, repository);
@@ -182,6 +171,7 @@ export async function candidateBug(flags: string[], cwd: string) {
       "--raw",
       "-z",
       "--no-renames",
+      "--ignore-submodules=none",
       "--no-ext-diff",
       "--no-textconv",
       baseSha,
@@ -219,6 +209,34 @@ export async function candidateBug(flags: string[], cwd: string) {
     tree: git(cwd, "rev-parse", head + "^{tree}"),
   };
   const result = { target, evidenceDigest, area: observation.area, severity: observation.severity };
+  return { handoff, grant, handoffDigest, claim, claimFile, result, decide, decision, diff, policy };
+}
+
+export async function candidateBug(flags: string[], cwd: string) {
+  const { values: v, tokens } = parseArgs({
+    args: flags,
+    tokens: true,
+    options: {
+      file: { type: "string" },
+      grant: { type: "string" },
+      "state-dir": { type: "string" },
+      publish: { type: "boolean" },
+      json: { type: "boolean" },
+    },
+  });
+  const state = v["state-dir"];
+  requireProof(
+    v.file && v.grant && state && v.json && tokens.length === Object.keys(v).length,
+    "Expected --file PACKET --grant FILE --state-dir DIR [--publish] --json",
+  );
+  const { file, grant: grantFile } = v;
+  const packet = readPrivate(cwd, file);
+  const readScope = () => repairGrant.parse(readPrivate(cwd, grantFile));
+  const { handoff, grant, handoffDigest, claim, claimFile, result, decide, decision } =
+    validateRepair(cwd, state, packet, readScope());
+  const { observation } = handoff;
+  const { target, evidenceDigest } = result;
+  const { repository, issue, head, branch, attempt } = target;
   if (!v.publish) return { status: "prepared", ...result };
   requireProof(grant.actions.includes("publish"), "Explicit publish grant required");
   const copy = packet.publication;
