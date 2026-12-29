@@ -85,6 +85,38 @@ export function validatePolicy(policy: Policy) {
   if (p.enabled && p.autoMerge) verificationPins(p);
 }
 
+// Inventory records structural ownership, not authority to edit newly discovered files.
+// Compare both directions so removals, moves and changed owners fence their old scope too.
+function changedScopes(approved: Inventory, discovered: Inventory) {
+  function index(snapshot: Inventory) {
+    requireProof(snapshot?.version === 1 && Array.isArray(snapshot.components) &&
+      Object.keys(snapshot).length === 2, "Invalid inventory");
+    const rows = new Map<string, Inventory["components"][number]>();
+    for (const row of snapshot.components) {
+      requireProof(row && [row.type, row.owner, row.path].every(v => typeof v === "string" && v.trim()) &&
+        Object.entries(row).every(([key, value]) =>
+          ["type", "owner", "path", "manifest", "source"].includes(key) &&
+          typeof value === "string" && value.trim()) &&
+        (row.type !== "workspace" || row.source), "Invalid inventory component");
+      const key = JSON.stringify([row.type, row.owner, row.path, row.manifest, row.source]);
+      requireProof(!rows.has(key), "Duplicate inventory component");
+      rows.set(key, row);
+    }
+    return rows;
+  }
+  const before = index(approved), after = index(discovered);
+  const changed = new Set<string>();
+  for (const [from, to] of [[before, after], [after, before]]) {
+    for (const [key, row] of from) {
+      if (to.has(key)) continue;
+      changed.add(row.path);
+      if (row.manifest) changed.add(row.manifest);
+      if (row.type === "workspace" && row.source) changed.add(row.source);
+    }
+  }
+  return changed;
+}
+
 export function planUpdates(
   policy: Policy,
   approved: Inventory,
@@ -93,10 +125,7 @@ export function planUpdates(
   handoffSha256: string,
 ) {
   validatePolicy(policy);
-  requireProof(
-    approved.version === 1 && isDeepStrictEqual(approved, discovered),
-    "Inventory drift requires a separate reviewed PR",
-  );
+  const changed = changedScopes(approved, discovered);
   requireProof(
     validated.version === 1 &&
       validated.status === "validated" &&
@@ -114,6 +143,10 @@ export function planUpdates(
           row.path === path && row.type === ecosystem && (ecosystem !== "docker" || row.source === edit.package),
       );
       const manifest = matches[0]?.manifest;
+      if (changed.has(path) || (manifest && changed.has(manifest))) {
+        held.push({ issueKey, reasons: ["inventory-drift"] });
+        continue;
+      }
       const requiresReview =
         manifest &&
         approved.components.some(

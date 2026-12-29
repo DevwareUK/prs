@@ -28,7 +28,7 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function fixture(extra = false, reviewers = ["alice"]) {
+function fixture(extra = false, reviewers = ["alice"], image = false) {
   const proposal = JSON.parse(readFileSync("docs/examples/update-handoff.json", "utf8"));
   const report = JSON.parse(readFileSync("docs/examples/update-coverage.json", "utf8"));
   const policy = {
@@ -80,6 +80,10 @@ function fixture(extra = false, reviewers = ["alice"]) {
     "data 4",
     "test",
   ];
+  if (image) {
+    const yaml = "services:\n  search:\n    image: example/search:1.0.0\n";
+    stream.push("M 100644 inline tests/fixtures/search/compose.yml", "data " + Buffer.byteLength(yaml), yaml);
+  }
   for (const [path, contents] of Object.entries(files)) {
     const bytes = JSON.stringify(contents);
     stream.push("M 100644 inline " + path, "data " + Buffer.byteLength(bytes), bytes);
@@ -172,8 +176,8 @@ it.each([
   expect(gh.mock.calls[1][0]).toContain("repos/example/commerce/pulls/10/requested_reviewers");
   expect(JSON.parse(gh.mock.calls[1][2])).toEqual({ reviewers: ["alice", "bob"] });
 });
-it("edits just two locks without inherited credentials and dispatches once for App-only review", async () => {
-  const { plan, args, comments, body, baseSha } = fixture(false, ["reviewer[bot]"]);
+it("ignores an unrelated new fixture image and edits just two locks without inherited credentials and dispatches once for App-only review", async () => {
+  const { plan, args, comments, body, baseSha } = fixture(false, ["reviewer[bot]"], true);
   expect(runUpdateLifecycle(args, cwd)).toMatchObject({ status: "preview", updates: plan.updates });
   vi.stubEnv("PATH", tmp + ":" + process.env.PATH);
   vi.stubEnv("GH_TOKEN", "must-not-be-inherited");

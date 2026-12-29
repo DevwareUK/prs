@@ -26,7 +26,7 @@ const policy = {
   automaticUpdates: { patch: true, minor: true, major: false },
   exceptions: {},
 };
-const inventory = {
+const inventory: Parameters<typeof planUpdates>[1] = {
   version: 1,
   components: updates.map((u: any) => ({ type: u.ecosystem, path: u.path, owner: u.owner })),
 };
@@ -261,11 +261,29 @@ it("rechecks eligibility after the merge intent and verifies both parents and la
   expect(() => run("merge")).toThrow();
   expect(provider.merge).not.toHaveBeenCalled();
 });
-it("holds stale audit runs and inventory drift even if the local policy would approve", () => {
+it("reconciles unrelated inventory and isolates changed lock, workspace and patch ownership", () => {
   const evidence = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
-  expect(() => planUpdates(policy, inventory, { ...inventory, components: [] }, evidence, hash(handoff))).toThrow(
-    /inventory/i,
-  );
+  const base = inventory.components.map((row, i) => ({
+    ...row, manifest: i ? "assets/package.json" : "composer.json",
+  }));
+  const run = (components: typeof inventory.components) =>
+    planUpdates(policy, { version: 1, components: base }, { version: 1, components }, evidence, hash(handoff));
+  const image = { type: "docker", owner: "web", path: "tests/compose.yml", source: "example/search" };
+  expect(run([...base, image]).updates).toHaveLength(2);
+  expect(run([...base].reverse()).updates).toHaveLength(2);
+  expect(run([base[0]]).updates.map(u => u.path)).toEqual(["composer.lock"]);
+  expect(run([{ ...base[0], owner: "other" }, base[1]]).updates.map(u => u.path)).toEqual(["assets/package-lock.json"]);
+  const workspace = { ...image, type: "workspace", path: "assets/sub/package.json", source: base[1].path };
+  expect(run([...base, workspace]).updates.map(u => u.path)).toEqual(["composer.lock"]);
+  const patch = { ...image, type: "composer-patch", path: "test.patch", manifest: "composer.json" };
+  expect(run([...base, patch]).updates.map(u => u.path)).toEqual(["assets/package-lock.json"]);
+  expect(run([]).held).toHaveLength(2);
+  expect(() => run([...base, base[0]])).toThrow(/inventory/i);
+  expect(() => run([...base, { ...image, path: "" }])).toThrow(/inventory/i);
+});
+it("holds stale audit runs and invalid inventory even if the local policy would approve", () => {
+  const evidence = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
+  expect(() => planUpdates(policy, { ...inventory, version: 2 }, inventory, evidence, hash(handoff))).toThrow(/inventory/i);
   expect(() => planUpdates({ ...policy, version: 2 }, inventory, inventory, evidence, hash(handoff))).toThrow();
   expect(
     planUpdates(
