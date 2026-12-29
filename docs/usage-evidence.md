@@ -1,6 +1,6 @@
 # Usage evidence (version 1)
 
-PRS can capture allowlisted usage metadata from one selected native session file or local telemetry export, or consume manually supplied host-export envelopes. It does not search transcript contents, launch models, fetch prices at runtime, or use provider credentials. Recognized native model IDs can use immutable snapshots from a reviewed checked-in catalogue. Synthetic fixtures establish mappings, not compatibility with every native host version or provider invoices.
+PRS can capture allowlisted usage metadata from one selected native session file or local telemetry export, or consume manually supplied host-export envelopes. It does not search transcript contents, launch models, or use provider credentials. Native capture can download public prices into a [local cache](#local-price-cache). Synthetic fixtures establish mappings, not compatibility with every native host version or provider invoices.
 
 ## Native capture
 
@@ -30,7 +30,7 @@ Use an explicitly known session ID, never the newest file or a guessed ID. For C
 
 The capture output is normalized, version-1 evidence; raw prompts, tool results and transcript bodies are discarded. A private `capture.sourcePath` remains in the local artifact to retain its binding, but is omitted from the capture command's JSON summary and rendered Markdown. `capture` records host/session, format, start/checkpoint, warnings and status. A `captured` status means supported records were read, **not** that full-task/subagent coverage is proven. All reports label that limitation. Codex's recorded single-session probe validated its response mapping; Claude/Copilot adapters have offline coverage and await validation during real issue work.
 
-Native `hostEstimatedCost` (Claude OTLP `cost_usd`) is displayed separately from sourced-rate estimates and provider-reported charges; it is not an invoice and is never added to either total. Copilot's supported span schema does not declare the currency of `github.copilot.cost`, so capture omits that amount with a warning rather than assuming USD; AI units are not converted into tokens or currency. Capture does not fetch rates or manufacture missing cache fields. Missing source/identity gives actionable unavailable evidence. Check that evidence on the next real issue rather than making billable validation calls.
+Native `hostEstimatedCost` (Claude OTLP `cost_usd`) is displayed separately from sourced-rate estimates and provider-reported charges; it is not an invoice and is never added to either total. Copilot's supported span schema does not declare the currency of `github.copilot.cost`, so capture omits that amount with a warning rather than assuming USD; AI units are not converted into tokens or currency. Capture leaves missing cache-token counts unknown. Missing source/identity gives actionable unavailable evidence. Check that evidence on the next real issue rather than making billable validation calls.
 
 ## Publication authorization
 
@@ -197,39 +197,27 @@ This contributes 250 host-counter units and no model-token cost. PRS does not di
 - Phase changes do not reset counters. Cross-phase intervals are shared/unattributed unless coverage establishes attribution. Retries have their own attempt identity without duplicating earlier work.
 - Stable-ID replays do not change totals. Conflicting accounting fields fail. Rendering is stateless: supply all observations for the run; GitHub comments are not an accounting input.
 
-## Built-in rate catalogue
+## Local price cache
 
-Native capture resolves only exact, host-aware model IDs and documented aliases. There is no fuzzy or prefix matching. Codex uses [official OpenAI API model pricing](https://developers.openai.com/api/docs/models), Claude Code uses [official Anthropic first-party pricing](https://platform.claude.com/docs/en/about-claude/pricing), and Copilot uses [GitHub's Copilot model pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing). Each selected card records its source URL, retrieval timestamp, effective window, model, context tier, and token-class rates in the evidence.
+When a checkpoint has new requests with model IDs, `prs tool token-usage capture` looks for a table in `~/.cache/prs/token-prices/<host>.json`. A missing or invalid cache, a missing model, or a table at least 24 hours old triggers one download for the selected host. Empty checkpoints, repeats with no new model observations, and `render` make no pricing requests.
 
-The September 24, 2026 catalogue adds GPT-6 Luna and Sol for Codex and Copilot. Both use a 272K-input-token boundary. [OpenAI](https://developers.openai.com/api/docs/changelog) dates their API release to September 22, 2026, so the Codex cards apply from that date; the Copilot cards apply from the September 24 reviewed snapshot. Observations before a card's effective date remain unpriced. Existing capture files retain their original rate selections, including unpriced observations; capture eligible native records into a new run artifact to apply a newly added card.
+The download uses a fixed public URL for [OpenAI standard pricing](https://developers.openai.com/api/docs/pricing.md), [Anthropic first-party pricing](https://platform.claude.com/docs/en/about-claude/pricing.md), or [GitHub Copilot pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing). PRS sends no credentials, model names, token counts, repository paths, or session contents. The request times out after three seconds. The cache keeps the latest two validated tables per host. A failed refresh leaves the existing file intact and adds a warning to the capture.
 
-The October 1, 2026 snapshot adds exact `gpt-6.1-sol` pricing for Codex, effective from its [September 29 release](https://developers.openai.com/api/docs/changelog). Its [standard API rates](https://developers.openai.com/api/docs/models/gpt-6.1-sol) per million tokens are $2 uncached input, $0.10 cached input, $2.50 cache write, and $10 output through 272K input tokens; above that boundary they are $4, $0.20, $5, and $15 respectively. GPT-6 Sol retains its separate historical cards. Context tiers apply per request, so a model subtotal alone cannot establish the exact estimate.
+Set `PRS_USAGE_OFFLINE=1` in the environment to use cached prices only. PRS ships no model price table. Without an applicable cached price, capture still records token counts and the report marks those requests unpriced. This includes requests before the earliest available snapshot and unsupported table formats. To reconsider an unpriced observation, use a new capture artifact with an applicable snapshot or supply a sourced rate card manually.
 
-The November 20, 2026 snapshot adds GPT-6.2 Astra and Sol and GPT-6.1 Terra for Codex and Copilot, and fills the Copilot GPT-6.1 Sol gap. Codex cards apply from the published releases (November 17 for GPT-6.2, October 26 for Terra); new Copilot cards apply from the reviewed snapshot date. It also adds Claude Fable 5.2, Opus 5.5, Sonnet 5.5, and Haiku 5.5 for Claude Code and Copilot, plus Mythos 5.2 for Claude Code. New Claude cards conservatively apply from November 20, without inferring historical prices from release dates.
+Each downloaded snapshot applies from the start of its retrieval day in UTC. PRS matches exact host, provider, model ID or documented alias, observation date and context tier. The chosen rate, source URL, retrieval time and effective window are embedded in the evidence. Repeat captures preserve existing selections, including unpriced observations. Rendering remains reproducible after the cache changes or is deleted.
 
-Standard USD rates per million tokens, in uncached input / cached input / cache write / output order:
-
-| Model | Default | Long context | Input-token boundary |
-| --- | --- | --- | --- |
-| GPT-6.2 Astra | 8 / 0.40 / 10 / 40 | 16 / 0.80 / 20 / 60 | 272,000 |
-| GPT-6.2 Sol | 2 / 0.10 / 2.50 / 10 | 4 / 0.20 / 5 / 15 | 272,000 |
-| GPT-6.1 Terra | 1 / 0.05 / 1.25 / 5 | 2 / 0.10 / 2.50 / 7.50 | 272,000 |
-| Claude Fable/Mythos 5.2 | 8 / 0.20 / 10 / 40 | Same | Unbounded rate tier |
-| Claude Opus 5.5 | 4 / 0.20 / 5 / 20 | Same | Unbounded rate tier |
-| Claude Sonnet 5.5 | 2 / 0.10 / 2.50 / 10 | Same | Unbounded rate tier |
-| Claude Haiku 5.5 | 0.10 / 0.01 / 0.125 / 0.50 | 0.50 / 0.05 / 0.625 / 2.50 | 100,000 |
-
-Sources: [OpenAI pricing](https://developers.openai.com/api/docs/pricing), [OpenAI release dates](https://developers.openai.com/api/docs/changelog), [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing), and [GitHub Copilot pricing](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing). The boundary includes cached reads and writes; the long-context rate applies to the full request above the boundary. Cache-write estimates use standard short retention (OpenAI 30 minutes, Anthropic 5 minutes); extended retention and service-tier premiums require a separately supplied applicable card. Existing historical cards and captured selections are preserved.
+Standard rates use short cache retention (OpenAI 30 minutes and Anthropic 5 minutes). Long-context rates apply to the entire request above the published input boundary. Extended retention and service-tier premiums require a separately supplied applicable card.
 
 Codex and Claude Code amounts are API-equivalent estimates, not subscription charges or invoices. Copilot amounts use GitHub's host-specific token prices; their displayed GitHub AI-credit equivalent uses GitHub's published `1 AI credit = USD 0.01` conversion and remains distinct from reported credit consumption. Provider-reported charges and host-reported estimates are also kept separate.
 
-For bounded rates, capture derives context length only from the three non-overlapping input buckets: uncached input, cached input/read, and cache write/creation. If any is unknown, the tier is unresolved and the event remains unpriced. Unbounded single tiers do not require a fabricated context count. Promotional cards have explicit expiry timestamps. A snapshot without an authoritative historical start is effective no earlier than its reviewed retrieval date, so it cannot silently price earlier work. Regional/compliance uplifts, auto-selection discounts, batch or fast modes, negotiated discounts, taxes, and undisclosed Copilot code-review models remain unpriced unless explicit evidence supplies an applicable card.
+For bounded rates, capture derives context length only from the three non-overlapping input buckets: uncached input, cached input/read, and cache write/creation. If any is unknown, the tier is unresolved and the event remains unpriced. Unbounded single tiers do not require a fabricated context count. Promotional cards have explicit expiry timestamps. Regional/compliance uplifts, auto-selection discounts, batch or fast modes, negotiated discounts, taxes, and undisclosed Copilot code-review models remain unpriced unless explicit evidence supplies an applicable card.
 
 ## Pricing, credits, and limitations
 
-Recognized native captures automatically embed applicable built-in cards. Manually supplied immutable rate cards remain supported and require IDs, provider/model, currency, effective/retrieval timestamps, source URL, context tier (inclusive min/max bounds), and applicable per-million rates. Contributions explicitly select a rate ID. Context-tier names must match; bounded tiers also require per-request context length. Cumulative usage cannot establish that length.
+Recognized native captures automatically embed applicable local rate cards. Manually supplied immutable rate cards remain supported and require IDs, provider/model, currency, effective/retrieval timestamps, source URL, context tier (inclusive min/max bounds), and applicable per-million rates. Contributions explicitly select a rate ID. Context-tier names must match; bounded tiers also require per-request context length. Cumulative usage cannot establish that length.
 
-Use `expiresAt` for promotions. Evidence crossing an effective/expiry boundary is unpriced: supply independently scoped contributions with appropriate cards instead. There is no automatic historical splitting, default price, live pricing call, currency mixing, or invoice reconstruction.
+Use `expiresAt` for promotions. Evidence crossing an effective/expiry boundary is unpriced: supply independently scoped contributions with appropriate cards instead. There is no automatic historical splitting, default price, currency mixing, or invoice reconstruction.
 
 Reasoning measurement and billing each declare included-in-output or separate treatment. Pricing rebuckets explicitly and never bills the same token twice. Missing applicable classes or rates produce visibly partial estimates. Unknown models/cards/tiers and unsupported total-only allocations are unpriced with reasons.
 

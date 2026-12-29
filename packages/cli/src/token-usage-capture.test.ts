@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { UsageEvent, UsageEvidence } from "@prs/contracts";
 import { parsePrsToolCommandArgs } from "./prs-tool-command";
 import { aggregateUsageEvents } from "./token-usage-aggregate";
+import { snapshot, single } from "./token-usage-rate-catalog";
 import { captureUsage } from "./token-usage-capture";
 
 const at = "2026-09-04T10:00:01Z", since = "2026-09-04T10:00:00Z", now = "2026-09-04T10:01:00Z";
@@ -22,7 +23,8 @@ describe("native usage capture", () => {
       { ...meta, payload: { ...meta.payload, timestamp: "2026-09-08T10:00:00Z" } },
       { ...context, payload: { ...context.payload, model: "gpt-5.6" } },
       { ...codex(), timestamp: "2026-09-08T10:00:01Z" },
-    ], { ...options, since: "2026-09-08T10:00:00Z", capturedAt: "2026-09-08T10:01:00Z" });
+    ], { ...options, since: "2026-09-08T10:00:00Z", capturedAt: "2026-09-08T10:01:00Z",
+      rates: [snapshot("codex", "openai", "gpt-5.6-sol", single({ outputTokens: 3 }), "2026-09-08T10:01:00Z", "https://example.com/rates")] });
     expect(result.events[0]).toMatchObject({
       model: { provider: "openai", name: "gpt-5.6-sol" },
       context: { tier: "default", tokens: 100 },
