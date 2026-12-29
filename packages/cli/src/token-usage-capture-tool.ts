@@ -4,14 +4,15 @@ import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { UsageEvidence, stableUsageJson, type UsageEvent } from "@prs/contracts";
 import { selectedRun, assertRealContainment } from "./token-usage-tool";
-import { captureUsage } from "./token-usage-capture";
+import { prepareUsage, finishUsage } from "./token-usage-capture";
+import { loadUsageRates } from "./token-usage-rate-refresh";
 import { label, timestamp } from "./token-usage-capture-shared";
 import { aggregateUsageEvents } from "./token-usage-aggregate";
 import { resolveCopilotCaptureBinding } from "./copilot-session-bridge";
 import { resolveManagedCopilotTelemetrySource } from "./copilot-app-telemetry";
 import { readNativeUsageSource } from "./token-usage-source-reader";
 
-type Input = { repoRoot: string; host: UsageEvent["host"]; outputFilePath: string; sessionId?: string; sourcePath?: string; since?: string; now?: () => string; env?: NodeJS.ProcessEnv; home?: string; platform?: string };
+type Input = { repoRoot: string; host: UsageEvent["host"]; outputFilePath: string; sessionId?: string; sourcePath?: string; since?: string; now?: () => string; env?: NodeJS.ProcessEnv; home?: string; platform?: string; fetcher?: typeof fetch };
 function discover(root: string, depth: number, matches: (name: string) => boolean): string[] {
   if (!existsSync(root) || lstatSync(root).isSymbolicLink()) return [];
   const found: string[] = [];
@@ -32,7 +33,7 @@ function preserve(prior: UsageEvidence, next: UsageEvidence): void {
       (fresh.usage?.outputTokens ?? -1) < (old.usage?.outputTokens ?? -1) || (fresh.usage?.reasoningTokens ?? -1) < (old.usage?.reasoningTokens ?? -1)) throw new Error("Conflicting captured response; evidence preserved");
   }
 }
-export function captureTokenUsageTool(input: Input) {
+export async function captureTokenUsageTool(input: Input) {
   const output = selectedRun(resolve(input.repoRoot), input.outputFilePath), env = input.env ?? process.env;
   if (!existsSync(output.runRoot) || realpathSync(output.runRoot) !== output.runRoot) throw new Error("Selected run must be a real directory under .prs/runs");
   assertRealContainment(output.runRoot, output.path);
@@ -81,7 +82,7 @@ export function captureTokenUsageTool(input: Input) {
         records = native.records; warnings.push(...native.warnings);
       }
     }
-    const evidence = captureUsage(records, {
+    const prepared = prepareUsage(records, {
       host: input.host,
       sessionId: sessionId ?? "not-connected",
       runId: output.runId,
@@ -90,6 +91,12 @@ export function captureTokenUsageTool(input: Input) {
       warnings,
       prior: prior ? { events: prior.events, rateCards: prior.rateCards } : undefined,
     });
+    const pricingWarnings: string[] = [];
+    const rates = prepared.models.size ? await loadUsageRates({
+      host: input.host, home: input.home ?? homedir(), now: capturedAt, offline: env.PRS_USAGE_OFFLINE === "1",
+      models: prepared.models, fetcher: input.fetcher, warn: message => pricingWarnings.push(message),
+    }) : [];
+    const evidence = finishUsage(prepared, rates, pricingWarnings);
     if (source) evidence.capture!.sourcePath = source;
     if (prior) preserve(prior, evidence);
     const modelTokens = aggregateUsageEvents(evidence.events).modelTokens;

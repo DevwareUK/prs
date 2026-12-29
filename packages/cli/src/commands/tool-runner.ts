@@ -54,7 +54,7 @@ export async function runToolCommand(options: { stdin?: NodeJS.ReadableStream; c
     return;
   }
   if (command.kind === "token-usage-capture") {
-    writeJson(captureTokenUsageTool({ repoRoot, ...command }));
+    writeJson(await captureTokenUsageTool({ repoRoot, ...command }));
     return;
   }
   if (command.kind === "token-usage-render") {
