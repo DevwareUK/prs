@@ -87,7 +87,11 @@ After upgrading PRS, run `pnpm build` in the PRS source checkout and refresh you
 
 Before enabling automatic merges, pin the trusted worker image and verification policy in the reviewed base commit. The [verification provider contract](docs/cli-reference.md#verification-provider-contract) requires one attempt ID across all required checks and both merge eligibility reads. Disabled policies and preparation-only projects can omit these pins.
 
-For npm updates, PRS restores the original manifest and lockfile root after selecting versions, then runs a script-free lockfile-only install and a dry-run clean install. Preparation and independent review both reject changes to install flags, including a development dependency becoming a production dependency.
+Before freezing a daily PR, run `prs audit update --qualify --file <handoff> --coverage <path> --json`. This local check invokes the installed package solvers in disposable checkouts. It tests each lock and its linked workspaces together and then reproduces one combined tree from the passing groups. It reports private manual major-upgrade suggestions in `majorReviews`, even when the eligible set is empty. It makes no GitHub writes. The ordinary preview still runs without package solvers.
+
+Set `allowTransitiveLockChanges` to `true` in the reviewed base policy to allow proven additions and removals required by selected npm and Composer updates. The default is off. Proof-backed npm groups then use `npm update` with only the selected names against the original manifest. Both preparation and review require the exact candidate digest. Hold changed installation roles, new install scripts, untrusted sources, relocations and unrelated changes. Known exclusions and patched owners remain protected.
+
+For the default top-level npm flow, PRS restores the original manifest and lockfile root after selecting versions, then runs a script-free lockfile-only install and a dry-run clean install. Preparation and independent review both reject changes to install flags, including a development dependency becoming a production dependency.
 
 For independent GitHub App review, put the App login (for example, `example-reviewer[bot]`) in `reviewers` and connect its review workflow to the existing `prs-update-verification` dispatch. `prs audit update --verify` requests human reviewers directly. To require the App's approval, list only that App. The dispatch alone never authorises a merge.
 
@@ -172,7 +176,7 @@ prs audit validate-coverage --file <path> --json
 prs audit validate-handoff --file <path> --coverage <path> --repository <owner/repo> --base-sha <sha> --json
 prs audit inventory --base-sha <sha> [--write] --json
 prs audit evidence (--issue <number>|--draft-file <path>) --file <handoff> --coverage <path> --base-sha <sha> [--publish] --json
-prs audit update --file <handoff> --coverage <path> [--state-dir <private-directory>] [--prepare|--verify|--review|--merge] --json
+prs audit update --file <handoff> --coverage <path> [--qualify | --state-dir <private-directory> --prepare|--verify|--review|--merge] --json
 prs audit publish (--issue <number>|--pr <number>) --file <path> --section <name>
                   [--local-run <path>] [--media-manifest <path>]
 prs tool token-usage render --file <path> --output <path> --json

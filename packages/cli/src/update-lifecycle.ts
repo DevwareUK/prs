@@ -6,7 +6,8 @@ import { validateReleaseCoverage } from "./release-coverage";
 import { validateUpdateHandoff } from "./update-handoff";
 import { discoverInventory } from "./update-inventory";
 import { allowHeldNeighbour, verifyScopedBase } from "./update-base-proof";
-import { command, git } from "./update-lifecycle-edits";
+import { majorReviews, qualifyGroups, protectedGaps } from "./update-qualification";
+import { command, generateTree, git } from "./update-lifecycle-edits";
 import { githubProvider } from "./update-lifecycle-github";
 import { hash, planUpdates, requireProof, sha, type Policy } from "./update-lifecycle-plan";
 import { takeReviewCredentials } from "./update-review";
@@ -49,6 +50,7 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
       coverage: { type: "string" },
       "state-dir": { type: "string" },
       json: { type: "boolean" },
+      qualify: { type: "boolean" },
       prepare: { type: "boolean" },
       verify: { type: "boolean" },
       review: { type: "boolean" },
@@ -60,9 +62,10 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
     values.file &&
       values.coverage &&
       modes.length <= 1 &&
+      (!values.qualify || (!modes.length && !values["state-dir"])) &&
       (!modes.length || values["state-dir"]) &&
       tokens.length === Object.keys(values).length,
-    "Expected --file HANDOFF --coverage COVERAGE [--state-dir PRIVATE_DIR --prepare|--verify|--review|--merge] [--json]",
+    "Expected --file HANDOFF --coverage COVERAGE [--qualify | --state-dir PRIVATE_DIR --prepare|--verify|--review|--merge] [--json]",
   );
   cwd = realpathSync(cwd);
   const handoffPath = resolve(cwd, values.file),
@@ -86,6 +89,7 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
   const discovered = discoverInventory(cwd, baseSha);
   const report = validateReleaseCoverage(JSON.parse(coverage.toString()));
   const plan = planUpdates(policy, approved, discovered, validated, hash(handoff));
+  plan.protectedPackages.push(...protectedGaps(report));
   const missing = discovered.components.filter(
     (row) =>
       ["composer", "npm"].includes(row.type) &&
@@ -119,6 +123,7 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
       return held && allowHeldNeighbour(edits, held, item.reasons);
     });
     if (!valid || !disjoint) {
+      plan.protectedPackages.push(...edits.map(edit => ({path, name: edit.package})));
       plan.updates = plan.updates.filter((u) => u.path !== path);
       plan.held.push(...edits.map(({ issueKey }) => ({
         issueKey, reasons: [valid ? "conflicting-held-update" : "invalid-lock-proof"],
@@ -134,6 +139,20 @@ export function runUpdateLifecycle(args: string[], cwd: string, credentials = ta
   }
   fresh();
   const { updates, held } = plan;
+  if (values.qualify) {
+    const result = qualifyGroups(updates, report.workspaces ?? [], (group) => {
+      const temp = mkdtempSync(join(realpathSync(tmpdir()), "prs-qualify-"));
+      try {
+        return generateTree(cwd, temp, { ...plan, updates: group }).tree;
+      } finally {
+        rmSync(temp, { recursive: true, force: true });
+      }
+    });
+    fresh();
+    requireProof(readFileSync(handoffPath).equals(handoff) && readFileSync(coveragePath).equals(coverage),
+      "Update evidence changed during qualification");
+    return { status: "qualification", majorReviews: majorReviews(report.lockfiles), repository, baseSha, ...result, held: [...held, ...result.held], gaps: validated.gaps };
+  }
   if (!modes.length) return { status: "preview", repository, baseSha, updates, held, gaps: validated.gaps };
   requireProof(policy.enabled && (modes[0] !== "merge" || policy.autoMerge), "Update operation disabled");
   if (modes[0] === "review") {

@@ -18,7 +18,7 @@ afterEach(() => {
   rmSync(temp, { recursive: true, force: true });
 });
 
-function fixture(ecosystem: "npm" | "composer", nested = false) {
+function fixture(ecosystem: "npm" | "composer", nested = false, optIn = false) {
   const composer = ecosystem === "composer";
   const path = composer ? "composer.lock" : "package-lock.json";
   const name = composer ? "vendor/cache" : "cache";
@@ -33,6 +33,7 @@ function fixture(ecosystem: "npm" | "composer", nested = false) {
       console.log("${composer ? "Composer version 2.11.4 2026-12-09 16:36:26" : solverVersion}");
       fs.writeFileSync(process.env.HOME + "/version", args.join(" "));
     } else {
+      if (${optIn} && args[0] !== "ci" && (args[0] !== "update" || args.at(-1) !== "cache")) throw Error("wrong recipe");
       if (${nested} && args[0] === "update" && args.filter(x => !x.startsWith("--")).join(" ") !== "update cache") {
         throw Error("Broad npm update would include unrelated packages");
       }
@@ -52,7 +53,7 @@ function fixture(ecosystem: "npm" | "composer", nested = false) {
     package: name, lockedVersion: "1.0.0", targetVersion: "1.0.1", compatibilityEvidence: "tested",
     risk: "compatible", exclusions: [], state: "pending", proof };
   const updates = [pin];
-  const run = () => generateTree(repo, temp, { baseSha, updates } as Plan);
+  const run = () => generateTree(repo, temp, { baseSha, updates, policy: {allowTransitiveLockChanges:optIn} } as Plan);
   return { proof, run, updates, after, solver };
 }
 
@@ -97,4 +98,9 @@ it("rejects a PATH entry symlinking to the source repository even with the expec
 it("resolves only the named nested package instead of updating unrelated pins", () => {
   const { run, after } = fixture("npm", true);
   expect(run().files[0].content).toBe(after);
+});
+
+it("uses selected-name npm update for opted-in proof-backed pins without rewriting declarations", () => {
+  const {run} = fixture("npm", false, true);
+  expect(run().files).toHaveLength(1);
 });
