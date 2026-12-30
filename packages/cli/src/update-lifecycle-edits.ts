@@ -60,7 +60,8 @@ function pinnedSolver(edit: Edit, env: NodeJS.ProcessEnv, roots: string[]) {
   return executable;
 }
 
-function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv, roots: string[]) {
+function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv, roots: string[], plan: Plan) {
+  const { policy } = plan;
   const { ecosystem, proof } = edits[0];
   requireProof(edits.every((item) => item.ecosystem === ecosystem && isDeepStrictEqual(item.proof, proof)),
     "Inconsistent lock proofs");
@@ -73,8 +74,8 @@ function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv, roots: st
     const original = readFileSync(manifest);
     const flags = ["--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"];
     const nested = edits.map((u) => npmPinPath(before, u)).some((path) => path.includes("/node_modules/"));
-    if (nested) {
-      // Installing a nested version by name can overwrite a different root copy.
+    if (nested || (proof && policy?.allowTransitiveLockChanges === true)) {
+      // Installing by name promotes indirect dependencies and can conflict with linked peer updates.
       // Resolve in place, then validate the entire diff against the requested pins.
       command(cwd, solver, ["update", ...flags, ...edits.map((edit) => edit.package)], env);
     } else {
@@ -107,7 +108,10 @@ function editLock(file: string, edits: Edit[], env: NodeJS.ProcessEnv, roots: st
     );
   }
   if (proof) requireProof(hash(readFileSync(file)) === proof.candidateSha256, "Unexpected candidate lock digest");
-  validateLock(ecosystem, before, read(file), edits);
+  const exceptions = { ...policy?.exceptions, ...Object.fromEntries(
+    (plan.protectedPackages ?? []).filter(row => row.path === edits[0].path).map(row => [row.name, "manual"]),
+  ) };
+  validateLock(ecosystem, before, read(file), edits, policy?.allowTransitiveLockChanges === true, exceptions);
 }
 
 export function generateTree(cwd: string, temp: string, plan: Plan) {
@@ -136,7 +140,7 @@ export function generateTree(cwd: string, temp: string, plan: Plan) {
         text = replacePin(text, edit);
       }
       writeFileSync(file, text);
-    } else editLock(file, edits, { ...env }, [realpathSync(cwd), realpathSync(checkout)]);
+    } else editLock(file, edits, { ...env }, [realpathSync(cwd), realpathSync(checkout)], plan);
     expected.set(path, readFileSync(file));
   }
   const changed = git(checkout, "diff", "--name-only", "HEAD").split("\n").sort();

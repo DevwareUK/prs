@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { validateTransitiveDelta } from "./update-lock-delta";
 import type { LockProof, UpdateProposal } from "@prs/contracts";
 import type { validateUpdateHandoff } from "./update-handoff";
 
@@ -27,6 +28,7 @@ export type Policy = {
   checkApp: string;
   verificationWorker?: string;
   verificationPolicy?: string;
+  allowTransitiveLockChanges?: boolean;
   automaticUpdates: { patch: boolean; minor: boolean; major: boolean };
   exceptions: Record<string, string>;
   images?: Image[];
@@ -75,6 +77,7 @@ export function validatePolicy(policy: Policy) {
       typeof p.automaticUpdates?.patch === "boolean" &&
       typeof p.automaticUpdates.minor === "boolean" &&
       p.automaticUpdates.major === false &&
+      (p.allowTransitiveLockChanges === undefined || typeof p.allowTransitiveLockChanges === "boolean") &&
       p.exceptions &&
       typeof p.exceptions === "object" &&
       !Array.isArray(p.exceptions) &&
@@ -196,7 +199,20 @@ export function planUpdates(
       }
       if (!allowed) held.push({ issueKey, reasons: ["manual-policy-or-unknown-scope"] });
     }
+  const blocked = new Set(held.map(item => item.issueKey));
+  const protectedPackages = [
+    ...validated.held,
+    ...validated.groups.flatMap(group => group.updates.filter(row => blocked.has(row.issueKey))),
+  ].map(row => ({path: row.path, name: row.package}));
+  for (const patch of approved.components) {
+    if (patch.type !== "composer-patch" || !patch.source) continue;
+    for (const lock of approved.components) {
+      if (lock.type === "composer" && lock.manifest === patch.manifest)
+        protectedPackages.push({path: lock.path, name: patch.source});
+    }
+  }
   return {
+    protectedPackages,
     policy,
     baseSha: validated.baseSha,
     coverageSha256: validated.coverageSha256,
@@ -229,12 +245,16 @@ export function npmPinPath(lock: any, edit: Edit) {
   return path;
 }
 
-// Accept only the requested entries. Package managers may change package metadata,
-// but must not move, add or delete any transitive or unreviewed dependency.
-export function validateLock(ecosystem: string, before: any, after: any, updates: Edit[]) {
+// Preserve exact-entry validation unless the policy and solver proof permit a graph delta.
+export function validateLock(
+  ecosystem: string, before: any, after: any, updates: Edit[],
+  allowTransitiveChanges = false, exceptions: Record<string, string> = {},
+) {
+  const roots = new Set<string>();
   const expected = structuredClone(before);
   for (const edit of updates) {
     const path = ecosystem === "npm" ? npmPinPath(before, edit) : undefined;
+    roots.add(path ?? edit.package);
     const lookup = (lock: any) => {
       if (path) return lock.packages[path];
       const matches = [...lock.packages, ...(lock["packages-dev"] ?? [])].filter(
@@ -278,7 +298,9 @@ export function validateLock(ecosystem: string, before: any, after: any, updates
     for (const key of Object.keys(old)) delete old[key];
     Object.assign(old, next);
   }
-  requireProof(isDeepStrictEqual(expected, after), "Unexpected lock changes");
+  if (isDeepStrictEqual(expected, after)) return;
+  requireProof(allowTransitiveChanges && updates.length && updates.every((edit) => edit.proof), "Unexpected lock changes");
+  validateTransitiveDelta(ecosystem, before, after, expected, roots, exceptions);
 }
 
 export function inspectIndex(raw: Buffer, expected: string) {

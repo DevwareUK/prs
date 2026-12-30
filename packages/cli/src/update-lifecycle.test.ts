@@ -367,3 +367,14 @@ it("holds packages with ambiguous locks or a tracked Composer patch without bloc
     expect(result.held).toHaveLength(1);
   }
 });
+
+it("requires explicit boolean opt-in for transitive solver changes", () => {
+  expect(() => validatePolicy({ ...policy, allowTransitiveLockChanges: "yes" } as unknown as typeof policy)).toThrow();
+});
+
+it("protects held packages from indirect removal even in opted-in groups", () => {
+  const validated = validateUpdateHandoff(JSON.parse(handoff.toString()), coverage, { repository, baseSha });
+  validated.held.push({ ...updates[0], package:"held-child", issueKey:"held-child", reasons:["excluded"] });
+  const reviewed = planUpdates({ ...policy, allowTransitiveLockChanges:true }, inventory, inventory, validated, hash(handoff));
+  expect(reviewed.protectedPackages).toContainEqual({path:updates[0].path, name:"held-child"});
+});

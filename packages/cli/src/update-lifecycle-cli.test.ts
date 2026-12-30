@@ -110,6 +110,7 @@ function fixture(extra = false, reviewers = ["alice"], image = false) {
     buildEvidence(body, handoff, coverage, repository, baseSha).body,
   ].map((body) => ({ body }));
   const plan = {
+    protectedPackages: [],
     policy,
     baseSha,
     updates: proposal.updates,
@@ -366,3 +367,10 @@ it("ignores an unrelated new fixture image and edits just two locks without inhe
     "pulls/10/merge",
   ]);
 }, 20000);
+
+it("qualifies without publishing and never combines qualification with mutation", () => {
+  const {args} = fixture(true);
+  expect(runUpdateLifecycle([...args, "--qualify"], cwd)).toMatchObject({status:"qualification", updates:[], tree:null});
+  expect(() => runUpdateLifecycle([...args, "--qualify", "--prepare", "--state-dir", tmp], cwd)).toThrow();
+  expect(gh).not.toHaveBeenCalled();
+});
