@@ -19,6 +19,10 @@ const table = (name: string, data: unknown) =>
 
 // Only structured identifiers are suitable for issue publication. Registry URLs,
 // environment observations, human notes, exception text and result paths stay local.
+function severity(value: string) {
+  identifier(value.replaceAll(" ", "_"));
+  return value;
+}
 function identifier(value: string) {
   if (
     !/^@?[a-zA-Z0-9_./:+-]{1,240}$/.test(value) ||
@@ -55,6 +59,22 @@ export function buildEvidence(
     targetVersion: identifier(row.targetVersion),
     risk: row.risk,
     state: row.state,
+    ...((row.risk === "security" || result.security?.[row.issueKey]) && {
+      owner: identifier(row.owner),
+      detectedAt: result.security?.[row.issueKey]?.detectedAt,
+      ...(result.securityBatch && { batchSha256: digest(compact(result.securityBatch)) }),
+      advisories: result.security?.[row.issueKey]?.findings.map(f => ({
+        id: identifier(f.id), severity: severity(f.severity),
+        occurrences: f.occurrences.map(o => ({
+          path: identifier(o.path), role: o.role, installed: identifier(o.installed),
+          candidate: o.candidate && identifier(o.candidate),
+        })),
+      })) ?? [],
+      nextAction: reasons.get(row.issueKey)?.includes("unfixed-bundled-copy")
+        ? "Rebuild or replace the bundled copy and rescan the candidate."
+        : reasons.has(row.issueKey) ? "Resolve the hold and repeat the advisory and candidate checks."
+        : "Verify the signed batch, independent review and merge. Confirm deployment separately.",
+    }),
     exclusions: row.exclusions.length,
     held: reasons.get(row.issueKey) ?? [],
   }));

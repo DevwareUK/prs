@@ -373,3 +373,10 @@ it("merges a scoped tree after independent reproduction with the same receipts",
   expect(provider.reproduce).toHaveBeenCalledOnce();
   expect(provider.merge).toHaveBeenCalledOnce();
 });
+
+it("rejects a security edit lacking the signed batch before contacting the forge", () => {
+  const { plan, run, provider } = fixture();
+  plan.updates[0].risk = "security";
+  expect(() => run("prepare")).toThrow(/security/i);
+  expect(provider.build).not.toHaveBeenCalled();
+});

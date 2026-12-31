@@ -1,3 +1,4 @@
+import { securityFirst } from "./update-security";
 import type { Edit } from "./update-lifecycle-plan";
 
 // Before publishing any issue evidence, reproduce each connected component.
@@ -14,16 +15,19 @@ export function qualifyGroups(
       neighbours.get(a)!.add(b);
     }
   }
+  const ordered = [...updates].sort(securityFirst);
+  const priority = new Set<string>();
   const seen = new Set<string>();
   const held: { issueKey: string; reasons: string[] }[] = [];
-  for (const { path } of updates) {
+  for (const { path } of ordered) {
     if (seen.has(path)) continue;
     const component = new Set([path]);
     for (const node of component) {
       seen.add(node);
       for (const next of neighbours.get(node) ?? []) component.add(next);
     }
-    const group = updates.filter(edit => component.has(edit.path));
+    const group = ordered.filter(edit => component.has(edit.path));
+    if (group.some(edit => edit.risk === "security")) for (const node of component) priority.add(node);
     const scoped = group.every(edit => edit.proof && ["composer", "npm"].includes(edit.ecosystem));
     if (scoped) {
       try {
@@ -37,8 +41,21 @@ export function qualifyGroups(
     held.push(...group.map(({ issueKey }) => ({ issueKey, reasons: [reason] })));
   }
   const failed = new Set(held.map(row => row.issueKey));
-  const eligible = updates.filter(edit => !failed.has(edit.issueKey));
-  return { updates: eligible, held, tree: eligible.length ? reproduce(eligible) : null };
+  const passing = ordered.filter(edit => !failed.has(edit.issueKey));
+  const required = passing.filter(edit => priority.has(edit.path));
+  const optional = passing.filter(edit => !priority.has(edit.path));
+  const eligible = [...required, ...optional];
+  try {
+    const tree = eligible.length ? reproduce(eligible) : null;
+    return { updates: eligible, held, tree, ...(priority.size && held.length ? { requiresFreshEvidence: true } : {}) };
+  } catch (error) {
+    if (!required.length || !optional.length) throw error;
+    // A new checkout and a new signed receipt are both required. Never
+    // substitute this diagnostic tree during preparation or review.
+    const tree = reproduce(required);
+    held.push(...optional.map(({ issueKey }) => ({ issueKey, reasons: ["combined-reproduction-failed"] })));
+    return { updates: required, held, tree, requiresFreshEvidence: true };
+  }
 }
 
 // Include held major lines even when no patch qualifies. These are private

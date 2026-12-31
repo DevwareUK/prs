@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -377,4 +378,32 @@ it("protects held packages from indirect removal even in opted-in groups", () =>
   validated.held.push({ ...updates[0], package:"held-child", issueKey:"held-child", reasons:["excluded"] });
   const reviewed = planUpdates({ ...policy, allowTransitiveLockChanges:true }, inventory, inventory, validated, hash(handoff));
   expect(reviewed.protectedPackages).toContainEqual({path:updates[0].path, name:"held-child"});
+});
+
+it("accepts only the signed npm security minor bound to the base policy and exact batch", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const trusted = { ...policy, reviewers: ["reviewer[bot]"], securityPublicKey: publicKey.export({ type: "spki", format: "pem" }).toString() };
+  const input = JSON.parse(handoff.toString()), report = JSON.parse(coverage.toString());
+  const edit = input.updates[1];
+  edit.risk = "security";
+  edit.targetVersion = report.observations[1].findings[0].targetVersion = "1.1.0";
+  const advisory = report.observations[3];
+  advisory.security = [{
+    package: edit.package, id: "GHSA-abcd-1234-5678", source: advisory.sources[0], severity: "medium",
+    manifest: "assets/package.json", affectedFrom: "1.0.0", fixedFrom: "1.0.1", fixedUntil: "2.0.0",
+    scanSha256: "b".repeat(64),
+    occurrences: [{ path: "node_modules/" + edit.package, role: "development", installed: "1.0.0", candidate: "1.1.0" }],
+  }];
+  report.lockfiles[1].proof = { baseSha256: "d".repeat(64), candidateSha256: "e".repeat(64), solverVersion: "11.0.0" };
+  const snapshot = { version: 1, components: inventory.components.map(row => ({ ...row, manifest: row.type === "npm" ? "assets/package.json" : "composer.json" })) };
+  const bytes = Buffer.from(JSON.stringify(report));
+  input.coverageSha256 = hash(bytes);
+  input.securityBatch = { tree, policySha256: hash(JSON.stringify(trusted)), issueKeys: input.updates.map((u: any) => u.issueKey).sort() };
+  input.securityBatch.signature = sign(null, Buffer.from(JSON.stringify(input)), privateKey).toString("base64");
+  const run = (p = trusted) => planUpdates(p, snapshot, snapshot, validateUpdateHandoff(input, bytes, input), hash(JSON.stringify(input)));
+  expect(run().updates.map(u => u.risk)).toEqual(["security", "compatible"]);
+  expect(run({ ...trusted, autoMerge: false }).updates.map(u => u.risk)).toEqual(["compatible"]);
+  expect(run({ ...trusted, exceptions: { [edit.package]: "manual" } }).updates.map(u => u.risk)).toEqual(["compatible"]);
+  input.securityBatch.tree = "f".repeat(40);
+  expect(run().held[0].reasons).toContain("untrusted-security-batch");
 });

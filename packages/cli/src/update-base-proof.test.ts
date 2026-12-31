@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { verifyScopedBase, allowHeldNeighbour } from "./update-base-proof";
+import { verifyScopedBase, allowHeldNeighbour, uncoveredLock } from "./update-base-proof";
 import type { Component } from "./update-inventory";
 import { hash } from "./update-lifecycle-plan";
 
@@ -230,3 +230,44 @@ it.each(["1.1.0", "=1.1.0", "v1.1.0", "npm:other@^1"])(
     expect(verify()).toBe(true);
   },
 );
+
+it("checks security installation roles and nested paths against tracked locks", () => {
+  const { edit, verify, files, lock } = workspaceFixture();
+  edit.risk = "security";
+  const pin = { path: "node_modules/a", role: "production", installed: "1.1.0", candidate: "1.1.1" };
+  edit.security = { findings: [{ occurrences: [pin], affectedFrom: "1.0.0", fixedFrom: "1.1.1" }] };
+  expect(verify()).toBe(true);
+  pin.role = "development";
+  expect(verify()).toBe(false);
+  pin.role = "production";
+  pin.path = "node_modules/b/node_modules/a";
+  expect(verify()).toBe(false);
+  pin.path = "node_modules/a";
+  files[lock.path].packages["node_modules/b/node_modules/a"] = { version: "1.0.9" };
+  lock.packageCount++;
+  expect(verify()).toBe(false);
+});
+
+it("fences an unreported affected or unrecognised workspace version", () => {
+  const { edit, files, read, report } = workspaceFixture();
+  const path = "local/package-lock.json";
+  const components = [{ path, type: "npm", owner: "web" }];
+  edit.security = { findings: [{ id: "CVE-2026-1234", affectedFrom: "1.0.0", fixedFrom: "1.1.1", fixedUntil: "2.0.0" }] };
+  expect(uncoveredLock(edit, [edit], components, read, report)).toBeUndefined();
+  for (const version of ["1.0.1", "1.1.1-rc.1"]) {
+    files[path].packages["node_modules/a"] = { version };
+    expect(uncoveredLock(edit, [edit], components, read, report)).toBe(path);
+  }
+});
+
+it("holds a related workspace finding even when the lock no longer includes its bundled copy", () => {
+  const { edit, files, read, report } = workspaceFixture();
+  const path = "local/package-lock.json";
+  const components = [{ path, type: "npm", owner: "web" }];
+  edit.security = { findings: [{ id: "CVE-2026-1234", affectedFrom: "1.0.0", fixedFrom: "1.1.1", fixedUntil: "2.0.0" }] };
+  expect(files[path].packages["node_modules/a"]).toBeUndefined();
+  report.advisories[1].security = [{package: "a", id: "CVE-2026-1234", occurrences: [
+    { path: "dist/bundle.js", role: "bundled", installed: "1.0.2", candidate: "1.0.2" },
+  ]}];
+  expect(uncoveredLock(edit, [edit], components, read, report)).toBe(path);
+});

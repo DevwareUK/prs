@@ -93,3 +93,26 @@ it("keeps oversized evidence in a digest-bound private attachment", () => {
   expect(result.body).toContain(createHash("sha256").update(result.archive!).digest("hex"));
   expect(verifyEvidenceComment(result.body, body, ...args)).toBe(true);
 });
+
+it("replays BOS #1334 and #1336 as a partial DOMPurify fix and publishes the unresolved path", () => {
+  const report = read("coverage"), input = read("handoff");
+  const edit = input.updates[1];
+  Object.assign(edit, { package: "dompurify", risk: "security", lockedVersion: "3.5.2", targetVersion: "3.5.3" });
+  Object.assign(report.observations[1].findings[0], { package: edit.package, lockedVersion: "3.5.2", targetVersion: "3.5.3" });
+  report.lockfiles[1].proof = { baseSha256: "a".repeat(64), candidateSha256: "b".repeat(64), solverVersion: "11.21.3" };
+  const vendor = "https://github.com/cure53/DOMPurify/security/advisories/GHSA-hj5m-49xm-fr7v";
+  const advisory = report.observations[3];
+  advisory.sources.push(vendor);
+  advisory.security = [{package: "dompurify", manifest: "assets/package.json", source: vendor, severity: "medium",
+    id: "GHSA-hj5m-49xm-fr7v", affectedFrom: "3.4.13", fixedFrom: "3.5.3", fixedUntil: "4.0.0", scanSha256: "c".repeat(64),
+    occurrences: [
+      { path: "node_modules/dompurify", role: "production", installed: "3.5.2", candidate: "3.5.3" },
+      { path: "posthog-js/dist/full.js", role: "bundled", installed: "3.5.0", candidate: "3.5.0" },
+    ]}];
+  const raw = Buffer.from(JSON.stringify(report));
+  input.coverageSha256 = createHash("sha256").update(raw).digest("hex");
+  const { body } = buildEvidence(marker(edit.issueKey), Buffer.from(JSON.stringify(input)), raw, repository, baseSha);
+  for (const info of ["GHSA-hj5m-49xm-fr7v", "medium", "unfixed-bundled-copy", "posthog-js/dist/full.js", "3.5.0", "Rebuild", "web"])
+    expect(body).toContain(info);
+  expect(body).not.toContain(vendor);
+});

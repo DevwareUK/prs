@@ -47,3 +47,26 @@ it("protects unresolved advisory and release gaps only in the affected lock", ()
     {path:"composer.lock", name:"vendor/missing"}, {path:"composer.lock", name:"vendor/unverified"},
   ]);
 });
+
+it("reproduces a security subset from scratch, retaining its linked routine edits", () => {
+  const runs: string[][] = [];
+  const result = qualifyGroups([edit("optional"), edit("linked"), { ...edit("fix"), risk: "security" }],
+    [{ path: "fix", target: "linked" }], group => {
+      runs.push(group.map(e => e.path));
+      if (group.length === 3) throw Error("private");
+      return "tree-" + group.length;
+    });
+  expect(runs).toEqual([["fix", "linked"], ["optional"], ["fix", "linked", "optional"], ["fix", "linked"]]);
+  expect(result).toMatchObject({ tree: "tree-2", requiresFreshEvidence: true, held: [{ issueKey: "optional" }] });
+});
+
+it("keeps an ambiguous security component together and redacts private solver errors", () => {
+  const result = qualifyGroups([{ ...edit("fix"), risk: "security" }, edit("workspace"), edit("other")],
+    [{ path: "workspace", target: "fix" }], group => {
+      if (group.some(e => e.path === "workspace")) throw Error("private solver output");
+      return "other-tree";
+    });
+  expect(result.updates.map(u => u.path)).toEqual(["other"]);
+  expect(result.held.map(h => h.issueKey)).toEqual(["fix", "workspace"]);
+  expect(JSON.stringify(result)).not.toContain("private solver");
+});

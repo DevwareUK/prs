@@ -122,3 +122,33 @@ it("rejects a workspace relocation even when the dependency name is unchanged", 
   after.packages["packages/workspace/node_modules/" + child] = entry;
   expect(() => check()).toThrow();
 });
+
+it("checks security pin integrity and source even without any transitive delta", () => {
+  const { before, after, child, edit, parent, check } = fixture();
+  edit.risk = "security";
+  parent.integrity = "sha512-" + Buffer.alloc(64, 2).toString("base64");
+  delete after.packages["node_modules/" + child];
+  parent.dependencies = {};
+  check(false);
+  for (const change of [{ integrity: undefined }, { integrity: before.packages["node_modules/" + edit.package].integrity },
+    { resolved: npm("unrelated").resolved }, { scripts: { install: "unsafe" } }]) {
+    const original = structuredClone(parent);
+    Object.assign(parent, change);
+    expect(() => check(false)).toThrow();
+    Object.assign(parent, original);
+  }
+});
+
+it("requires an immutable new Composer reference for a security patch and keeps its original section", () => {
+  const { before, after, edit, check } = fixture(true);
+  edit.risk = "security";
+  const row = after["packages-dev"][0];
+  after["packages-dev"] = [row];
+  row.require = {};
+  expect(() => check(false)).toThrow();
+  row.source.reference = row.dist.reference = "e".repeat(40);
+  row.dist.url = row.dist.url.replace(before["packages-dev"][0].dist.reference, row.dist.reference);
+  check(false);
+  after.packages.push(after["packages-dev"].pop());
+  expect(() => check(false)).toThrow();
+});
