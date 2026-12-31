@@ -4,6 +4,7 @@ import { isDeepStrictEqual as same } from "node:util";
 import { hash, requireProof, sha, type Plan, type Policy } from "./update-lifecycle-plan";
 import { verifyCandidateChecks, type VerificationCandidate, type VerificationLive } from "./pr-verification";
 import { approvedReviewId, reviewer, type ReviewCredentials } from "./update-review";
+import { matchesBatch, riskHold } from "./update-security";
 
 export type Mode = "prepare" | "verify" | "review" | "merge";
 type Commit = { head: string; tree: string };
@@ -104,7 +105,29 @@ export function executeLifecycle(
   const { policy, updates, held, baseSha } = plan;
   requireProof(policy.enabled && (mode !== "merge" || policy.autoMerge), "Update operation disabled");
   if (!updates.length) return { status: "unchanged", held };
+  const security = updates.filter(edit => edit.risk === "security");
+  const batch = plan.securityBatch;
+  if (security.length || batch) {
+    requireProof(batch && security.length && matchesBatch(updates, batch.issueKeys) &&
+      updates.every(edit => edit.proof && !Object.hasOwn(policy.exceptions, edit.package) &&
+        !riskHold(edit, edit.security)),
+    "Missing or changed security batch. Requalify with fresh evidence.");
+  }
   const log = journal(state, baseSha);
+  function milestone(step: "pr" | "approval" | "merge") {
+    if (!security.length) return {};
+    const name = "security-" + step;
+    if (!log.has(name)) log.write(name, Date.now());
+    return {security: security.flatMap(edit => {
+      const { detectedAt, findings } = edit.security!;
+      const seconds = (stage: string) => log.has("security-" + stage)
+        ? Math.floor((log.read("security-" + stage) - Date.parse(detectedAt)) / 1000) : undefined;
+      return findings.map(({ id, severity }) => ({
+        issueKey: edit.issueKey, risk: edit.risk, id, severity, detectedAt, prSeconds: seconds("pr"),
+        approvalSeconds: seconds("approval"), mergeSeconds: seconds("merge"),
+      }));
+    })};
+  }
   const branch = policy.branch + "-" + baseSha.slice(0, 12);
   const binding = hash(JSON.stringify(plan));
   const reconcile = "Unresolved update attempt. Inspect retained receipts and open work.";
@@ -118,12 +141,13 @@ export function executeLifecycle(
     );
     const { head, tree } = provider.build();
     requireProof(sha.test(head) && head !== baseSha && sha.test(tree), "Invalid prepared commit");
+    requireProof(!batch || tree === batch.tree, "Security evidence does not match the candidate tree");
     provider.confirm();
     log.write("build", { binding, head, tree, issues });
   }
   const build = log.read("build");
   requireProof(
-    build.binding === binding && sha.test(build.head) && sha.test(build.tree),
+    build.binding === binding && (!batch || batch.tree === build.tree) && sha.test(build.head) && sha.test(build.tree),
     "Update inputs changed",
   );
   const { head, tree, issues } = build;
@@ -181,7 +205,7 @@ export function executeLifecycle(
   };
   if (mode === "prepare") {
     current();
-    return { status: "prepared", head, number, held };
+    return { status: "prepared", head, number, held, ...milestone("pr") };
   }
   if (mode === "verify") {
     const reviewers = policy.reviewers.filter(
@@ -236,7 +260,7 @@ export function executeLifecycle(
       if (posted !== undefined) requireProof(same(receipt(posted), approved), reconcile);
       if (!log.has("approved")) log.write("approved", approved);
       else requireProof(same(log.read("approved"), approved), reconcile);
-      return { status: "reviewed", head, number, reviewId: approved.id, held };
+      return { status: "reviewed", head, number, reviewId: approved.id, held, ...milestone("approval") };
     };
     if (log.has("approval")) {
       requireProof(same(log.read("approval"), intent), reconcile);
@@ -291,5 +315,5 @@ export function executeLifecycle(
   );
   if (!log.has("landed")) log.write("landed", landed);
   else requireProof(same(log.read("landed"), landed), reconcile);
-  return { status: "merged", number, sha: landed.sha, deployed: false, held };
+  return { status: "merged", number, sha: landed.sha, deployed: false, held, ...milestone("merge") };
 }

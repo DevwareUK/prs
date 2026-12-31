@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { validateTransitiveDelta } from "./update-lock-delta";
+import { validateSecurityPin, validateTransitiveDelta } from "./update-lock-delta";
 import type { LockProof, UpdateProposal } from "@prs/contracts";
 import type { validateUpdateHandoff } from "./update-handoff";
+import { riskHold, securityFirst, supportedUpgrade, trustedBatch, type SecurityEvidence } from "./update-security";
 
 export function requireProof(value: unknown, reason: string): asserts value {
   if (!value) throw Error(reason);
@@ -26,6 +27,7 @@ export type Policy = {
   reviewers: string[];
   maxAgeSeconds: number;
   checkApp: string;
+  securityPublicKey?: string;
   verificationWorker?: string;
   verificationPolicy?: string;
   allowTransitiveLockChanges?: boolean;
@@ -38,7 +40,7 @@ type Inventory = {
   components: { type: string; path: string; owner: string; manifest?: string; source?: string }[];
 };
 type Validated = ReturnType<typeof validateUpdateHandoff>;
-export type Edit = UpdateProposal & { digest?: string; proof?: LockProof };
+export type Edit = UpdateProposal & { digest?: string; proof?: LockProof; security?: SecurityEvidence };
 export type Plan = ReturnType<typeof planUpdates>;
 
 export function verificationPins(policy: Pick<Policy, "verificationWorker" | "verificationPolicy">) {
@@ -138,6 +140,7 @@ export function planUpdates(
   );
   const held = validated.held.map(({ issueKey, reasons }) => ({ issueKey, reasons }));
   const updates: Edit[] = [];
+  const trusted = trustedBatch(policy, validated);
   for (const group of validated.groups)
     for (const edit of group.updates) {
       const { ecosystem, path, owner, releasePath, issueKey, lockedVersion, targetVersion } = edit;
@@ -161,6 +164,12 @@ export function planUpdates(
       const exception = Object.hasOwn(policy.exceptions, edit.package)
         ? policy.exceptions[edit.package]
         : undefined;
+      const security = validated.security?.[issueKey];
+      const proof = validated.proofs?.find(row => row.path === path && row.ecosystem === ecosystem)?.proof;
+      if (edit.risk === "security" && (!trusted || !proof || !validated.securityBatch?.issueKeys.includes(issueKey))) {
+        held.push({ issueKey, reasons: ["untrusted-security-batch"] });
+        continue;
+      }
       let allowed =
         !requiresReview &&
         matches.length === 1 &&
@@ -170,7 +179,9 @@ export function planUpdates(
         releasePath === policy.releasePath &&
         group.releasePath === releasePath &&
         edit.state === "pending" &&
-        edit.risk === "compatible" &&
+        !riskHold(edit, security) && supportedUpgrade(lockedVersion, targetVersion) &&
+        (!security || manifest === security.findings[0].manifest) &&
+        (!trusted || !exception) &&
         !edit.exclusions.length &&
         exception !== "manual" &&
         (minor ? policy.automaticUpdates.minor && exception !== "patch-only" : policy.automaticUpdates.patch) &&
@@ -193,8 +204,7 @@ export function planUpdates(
           ((ecosystem === "npm" && /(^|\/)package-lock\.json$/.test(path)) ||
             (ecosystem === "composer" && /(^|\/)composer\.lock$/.test(path)));
         if (allowed) {
-          const proof = validated.proofs?.find((row) => row.path === path && row.ecosystem === ecosystem)?.proof;
-          updates.push(proof ? { ...edit, proof } : edit);
+          updates.push(proof ? { ...edit, proof, ...(security && { security }) } : edit);
         }
       }
       if (!allowed) held.push({ issueKey, reasons: ["manual-policy-or-unknown-scope"] });
@@ -217,7 +227,8 @@ export function planUpdates(
     baseSha: validated.baseSha,
     coverageSha256: validated.coverageSha256,
     handoffSha256,
-    updates,
+    updates: updates.sort(securityFirst),
+    ...(trusted && validated.securityBatch && { securityBatch: validated.securityBatch }),
     held,
   };
 }
@@ -273,6 +284,7 @@ export function validateLock(
         old.name === next.name,
       "Unexpected lock entry or install script",
     );
+    if (edit.risk === "security") validateSecurityPin(ecosystem === "npm", edit.package, old, next);
     if (ecosystem === "npm") {
       requireProof(
         npmInstallFlags.every((key) => Object.hasOwn(old, key) === Object.hasOwn(next, key) && old[key] === next[key]),

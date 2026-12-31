@@ -60,6 +60,7 @@ export function githubProvider(
   const client = createGitHubClient({ repoRoot: cwd });
   const { repository, requiredChecks } = policy;
   const [owner, repo] = repository.split("/");
+  const title = updates.some(u => u.risk === "security") ? "Apply verified dependency security fixes" : "Update audited compatible dependencies";
   const branch = policy.branch + "-" + baseSha.slice(0, 12);
   const prefix = "repos/" + repository + "/";
   function api(path: string, method = "GET", data?: object, paginate = false): any {
@@ -122,6 +123,7 @@ export function githubProvider(
       // Git data requests use the configured project account for every write.
       // Objects remain unreachable until the create-only branch operation.
       const { tree, files } = generateTree(cwd, temp, plan);
+      requireProof(!plan.securityBatch || tree === plan.securityBatch.tree, "Candidate differs from signed security tree");
       const parent = commit(baseSha);
       confirm();
       const written = api("git/trees", "POST", { base_tree: parent.tree.sha, tree: files });
@@ -138,7 +140,7 @@ export function githubProvider(
         parents: [baseSha],
         author: actor,
         committer: actor,
-        message: "Update audited compatible dependencies",
+        message: title,
       });
       requireProof(
         result.tree.sha === tree && result.parents.length === 1 && result.parents[0].sha === baseSha,
@@ -197,6 +199,7 @@ export function githubProvider(
             u.lockedVersion +
             " → " +
             u.targetVersion +
+            (u.security ? " (security: " + u.security.findings.map(f => f.id + " " + f.severity).join(", ") + ")" : "") +
             " <!-- prs:update-pr:" +
             u.issueKey +
             "@" +
@@ -204,7 +207,7 @@ export function githubProvider(
             " -->",
         ),
       ].join("\n");
-      api("pulls", "POST", { head: branch, base: "main", title: "Update audited compatible dependencies", body });
+      api("pulls", "POST", { head: branch, base: "main", title, body });
     },
     pull: (number) => identify(pr(number)),
     requestReview({ number }, reviewers) {

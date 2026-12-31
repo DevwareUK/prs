@@ -51,6 +51,11 @@ function trusted(entry: Entry, npm: boolean, pin = false) {
   }
 }
 
+export function validateSecurityPin(npm: boolean, name: string, before: any, after: any) {
+  for (const row of [before, after]) trusted({ name, row, dev: !!row.dev }, npm);
+  check(npm ? before.integrity !== after.integrity : before.source.reference !== after.source.reference);
+}
+
 // npm prefers a nested copy to an ancestor's hoisted copy. A package name
 // alone is insufficient evidence that a particular installation is needed.
 function resolve(packages: Entries, path: string, name: string, npm: boolean) {

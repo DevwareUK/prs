@@ -129,3 +129,57 @@ it("does not count a release result again as scoped advisory evidence", () => {
   advisory.resultRef = release.resultRef;
   expect(run().held.find(row => row.package === edit.package)?.reasons).toContain("incomplete-advisory");
 });
+
+it("prioritises a covered Composer security patch and holds legacy or downgraded claims", () => {
+  const { input, edit, advisory, run } = fixture();
+  input.securityBatch = {
+    tree: "a".repeat(40), policySha256: "b".repeat(64), issueKeys: [edit.issueKey], signature: "a".repeat(86) + "==",
+  };
+  edit.risk = "security";
+  expect(run().held.find(h => h.issueKey === edit.issueKey)?.reasons).toContain("missing-security-evidence");
+  advisory.security = [{
+    package: edit.package, id: "CVE-2026-1234", severity: "High", source: advisory.sources[0],
+    manifest: "composer.json", affectedFrom: "1.0.0", fixedFrom: "1.0.30", fixedUntil: "2.0.0",
+    scanSha256: "c".repeat(64),
+    occurrences: [{ path: edit.package, role: "production", installed: edit.lockedVersion, candidate: edit.targetVersion }],
+  }];
+  expect(run().groups[0]?.updates[0]).toEqual(edit);
+  edit.risk = "compatible";
+  expect(run().held[0].reasons).toContain("security-classification-required");
+});
+
+it.each(["unsigned", "unknown-range", "missing-scan", "duplicate", "other-source", "stale", "unresolved", "conflicting"])(
+  "keeps a security patch held with %s evidence", kind => {
+    const { input, edit, advisory, run } = fixture();
+    edit.risk = "security";
+    const finding = {
+      package: edit.package, id: "CVE-2026-1234", severity: "High", source: advisory.sources[0],
+      manifest: "composer.json", affectedFrom: "1.0.0", fixedFrom: "1.0.30", fixedUntil: "2.0.0",
+      scanSha256: "c".repeat(64),
+      occurrences: [{ path: edit.package, role: "production", installed: edit.lockedVersion, candidate: edit.targetVersion }],
+    };
+    advisory.security = [finding];
+    if (kind !== "unsigned") input.securityBatch = {
+      tree: "a".repeat(40), policySha256: "b".repeat(64), issueKeys: [edit.issueKey], signature: "a".repeat(86) + "==",
+    };
+    if (kind === "unknown-range") finding.fixedFrom = "^1.0.30";
+    if (kind === "missing-scan") advisory.security[0].scanSha256 = null;
+    if (kind === "duplicate") advisory.security.push(finding);
+    if (kind === "other-source") finding.source = "https://unlisted.invalid/";
+    if (kind === "stale") advisory.observedAt = "2026-11-27T11:59:00Z";
+    if (kind === "unresolved") advisory.security.push({ ...finding, id: "CVE-2026-1235", fixedFrom: null });
+    if (kind === "conflicting") advisory.security.push({ ...finding, id: "CVE-2026-1235", fixedFrom: "1.0.31" });
+    expect(run().held.map(h => h.issueKey)).toContain(edit.issueKey);
+  },
+);
+
+it("holds a compatible claim in a second lock for an affected version", () => {
+  const { receipt, advisory, edit, run } = fixture();
+  receipt.lockfiles.push({ path: "other/composer.lock", ecosystem: "composer", packageCount: 1 });
+  receipt.observations.push({...advisory, path: "other/composer.lock", security: [{
+    package: edit.package, id: "CVE-2026-1234", severity: "High", source: advisory.sources[0],
+    manifest: "other/composer.json", affectedFrom: "1.0.0", fixedFrom: "1.0.30", fixedUntil: "2.0.0",
+    scanSha256: null, occurrences: [],
+  }]});
+  expect(run().held[0].reasons).toContain("security-classification-required");
+});

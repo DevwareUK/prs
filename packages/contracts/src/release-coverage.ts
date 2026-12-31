@@ -51,6 +51,27 @@ const observation = lockfileScope.extend({
   gaps: z.array(gap),
 });
 
+// Each row describes a vendor interval and the complete site scan for this lock.
+// Unknown endpoints and incomplete scans are representable, but never eligible.
+export const SecurityFinding = z.strictObject({
+  package: text,
+  manifest: lockfileScope.shape.path,
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{1,119}$/),
+  source: z.url({ protocol: /^https$/ }),
+  severity: text.regex(/^[a-zA-Z0-9 ._-]{1,64}$/),
+  affectedFrom: text.nullable(),
+  fixedFrom: text.nullable(),
+  fixedUntil: text.nullable(),
+  scanSha256: sha256.nullable(),
+  occurrences: z.array(z.strictObject({
+    path: lockfileScope.shape.path,
+    role: z.enum(["production", "development", "bundled"]),
+    installed: text,
+    candidate: text.nullable(),
+  })),
+});
+export type SecurityFinding = z.infer<typeof SecurityFinding>;
+
 export const ReleaseCoverageEvidence = z.object({
   version: z.literal(1),
   baseline: z.object({ repository: text, ref: text, revision }),
@@ -67,6 +88,6 @@ export const ReleaseCoverageEvidence = z.object({
   lockfiles: z.array(lockfileScope.extend({ packageCount: count.nullable(), proof: LockProof.optional() })),
   observations: z.array(z.discriminatedUnion("kind", [
     observation.extend({ kind: z.literal("release"), findings: z.array(finding) }),
-    observation.extend({ kind: z.literal("advisory") }),
+    observation.extend({ kind: z.literal("advisory"), security: z.array(SecurityFinding).optional() }),
   ])),
 });

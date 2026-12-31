@@ -4,6 +4,7 @@ import type { UpdateProposal } from "@prs/contracts";
 import type { validateReleaseCoverage } from "./release-coverage";
 import type { Component } from "./update-inventory";
 import { hash, npmPinPath, type Edit } from "./update-lifecycle-plan";
+import { version, within } from "./update-security";
 
 type Report = ReturnType<typeof validateReleaseCoverage>;
 type Read = (path: string) => Buffer;
@@ -66,6 +67,58 @@ function verifyPatches(report: Report, path: string, names: Map<string, string>,
   return true;
 }
 
+// Enumerate actual installation locations, including nested npm copies and
+// Composer packages-dev. Bundled copies come from the signed site build scan.
+function installations(lock: any, edit: Edit) {
+  const entries: { path: string; installed: string; role: string }[] = [];
+  if (edit.ecosystem === "npm") {
+    for (const [path, row] of Object.entries<any>(lock.packages)) {
+      if (path.split("node_modules/").pop() !== edit.package && row.name !== edit.package) continue;
+      entries.push({ path, installed: row.version, role: row.dev ? "development" : "production" });
+    }
+  } else {
+    if (!Array.isArray(lock.packages)) throw Error("Missing Composer packages");
+    for (const section of ["packages", "packages-dev"]) {
+      for (const row of lock[section] ?? []) if (row.name === edit.package)
+        entries.push({ path: row.name, installed: row.version, role: section === "packages" ? "production" : "development" });
+    }
+  }
+  return entries.filter(entry => !version(entry.installed) || edit.security!.findings.some(f =>
+    within(entry.installed, f.affectedFrom, f.fixedFrom)));
+}
+
+function provenLocations(lock: any, edit: Edit) {
+  if (!edit.security) return false;
+  const pins = edit.security.findings[0].occurrences.filter(o => o.role !== "bundled");
+  const actual = installations(lock, edit);
+  return pins.length === 1 && actual.length === 1 && actual[0].path === pins[0].path &&
+    actual[0].installed === pins[0].installed && actual[0].role === pins[0].role;
+}
+
+export function uncoveredLock(edit: Edit, updates: Edit[], components: Component[], read: Read, report: Report) {
+  // A prebuilt artifact may contain the only remaining copy in its scope.
+  for (const row of report.advisories) {
+    if (row.ecosystem !== edit.ecosystem || row.path === edit.path) continue;
+    if (row.security?.some(f => f.package === edit.package) &&
+        !updates.some(other => other.path === row.path && other.package === edit.package && other.security))
+      return row.path;
+  }
+  for (const { path, type } of components) {
+    if (type !== edit.ecosystem || path === edit.path) continue;
+    try {
+      for (const copy of installations(JSON.parse(read(path).toString()), edit)) {
+        const covered = updates.some(other => other.path === path && other.package === edit.package &&
+          other.lockedVersion === copy.installed && other.security && edit.security!.findings.every(f =>
+            other.security!.findings.some(row => row.id === f.id && row.severity === f.severity &&
+              row.source === f.source && within(other.targetVersion, f.fixedFrom, f.fixedUntil))));
+        if (!covered) return path;
+      }
+    } catch {
+      return path;
+    }
+  }
+}
+
 // Only immutable Git blobs can establish which entries the audit left unchecked.
 // No workspace paths in the receipt are resolved on the filesystem.
 export function verifyScopedBase(report: Report, edits: Edit[], bytes: Buffer, components: Component[], read: Read) {
@@ -73,6 +126,7 @@ export function verifyScopedBase(report: Report, edits: Edit[], bytes: Buffer, c
   if (!proof || hash(bytes) !== proof.baseSha256 || !matchesInventory(report, components)) return false;
   try {
     const base = JSON.parse(bytes.toString());
+    if (edits.some(edit => edit.risk === "security" && !provenLocations(base, edit))) return false;
     if (ecosystem === "composer") {
       const matches = (row: { ecosystem: string; path: string }) => row.ecosystem === ecosystem && row.path === path;
       const lock = report.lockfiles.find(matches);

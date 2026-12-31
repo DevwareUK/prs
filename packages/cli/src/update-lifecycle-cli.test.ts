@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,11 +29,20 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function fixture(extra = false, reviewers = ["alice"], image = false) {
+function securityLock(version: string) {
+  return { packages: { "": {}, "node_modules/example-dependency": {
+    version, dev: true, resolved: "https://registry.npmjs.org/example-dependency/-/example-dependency-" + version + ".tgz",
+    integrity: "sha512-" + Buffer.alloc(64, version === "1.0.0" ? 1 : 2).toString("base64"),
+  } } };
+}
+
+function fixture(extra = false, reviewers = ["alice"], image = false, security = false) {
+  const signer = security && generateKeyPairSync("ed25519");
   const proposal = JSON.parse(readFileSync("docs/examples/update-handoff.json", "utf8"));
   const report = JSON.parse(readFileSync("docs/examples/update-coverage.json", "utf8"));
   const policy = {
     version: 1,
+    ...(signer && { securityPublicKey: signer.publicKey.export({ format: "pem", type: "spki" }).toString() }),
     repository,
     enabled: true,
     autoMerge: true,
@@ -67,6 +77,7 @@ function fixture(extra = false, reviewers = ["alice"], image = false) {
     "assets/package.json": {},
     "assets/package-lock.json": { packages: { "": {}, "node_modules/example-dependency": { version: "1.0.0", dev: true } } },
   };
+  if (security) files["assets/package-lock.json"] = securityLock("1.0.0");
   if (extra) {
     files["tools/package.json"] = {};
     files["tools/package-lock.json"] = {};
@@ -92,6 +103,35 @@ function fixture(extra = false, reviewers = ["alice"], image = false) {
   const baseSha = git("rev-parse", "HEAD");
   report.baseline.revision = proposal.baseSha = baseSha;
   for (const observation of report.observations) observation.revision = baseSha;
+  if (signer) {
+    const [routine, fix] = proposal.updates;
+    fix.risk = "security";
+    const candidate = JSON.stringify(securityLock("1.0.1"));
+    report.lockfiles[1].proof = { baseSha256: hash(JSON.stringify(files[fix.path])), candidateSha256: hash(candidate), solverVersion: "11.21.3" };
+    const advisory = report.observations[3];
+    advisory.security = [{
+      package: fix.package, manifest: "assets/package.json", source: advisory.sources[0], id: "CVE-2026-1234", severity: "High",
+      affectedFrom: "1.0.0", fixedFrom: "1.0.1", fixedUntil: "2.0.0", scanSha256: "c".repeat(64),
+      occurrences: [
+        { path: "node_modules/example-dependency", role: "development", installed: "1.0.0", candidate: "1.0.1" },
+        { path: "dist/app.js", role: "bundled", installed: "1.0.0", candidate: "1.0.1" },
+      ],
+    }];
+    const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd, input: candidate, encoding: "utf8" }).trim();
+    git("read-tree", "HEAD");
+    git("update-index", "--cacheinfo", "100644", blob, fix.path);
+    const tree = git("write-tree");
+    const signBatch = (keys: string[]) => {
+      proposal.coverageSha256 = hash(JSON.stringify(report));
+      proposal.securityBatch = { tree, policySha256: hash(JSON.stringify(policy)), issueKeys: keys.sort() };
+      proposal.securityBatch.signature = sign(null, Buffer.from(JSON.stringify(proposal)), signer.privateKey).toString("base64");
+    };
+    signBatch([routine.issueKey, fix.issueKey]);
+    writeFileSync(join(cwd, "first.json"), JSON.stringify(proposal));
+    writeFileSync(join(cwd, "first-coverage.json"), JSON.stringify(report));
+    routine.exclusions = ["missing-lock-proof"];
+    signBatch([fix.issueKey]);
+  }
   const coverage = Buffer.from(JSON.stringify(report));
   proposal.coverageSha256 = hash(coverage);
   const handoff = Buffer.from(JSON.stringify(proposal));
@@ -177,9 +217,10 @@ it.each([
   expect(gh.mock.calls[1][0]).toContain("repos/example/commerce/pulls/10/requested_reviewers");
   expect(JSON.parse(gh.mock.calls[1][2])).toEqual({ reviewers: ["alice", "bob"] });
 });
-it("ignores an unrelated new fixture image and edits just two locks without inherited credentials and dispatches once for App-only review", async () => {
-  const { plan, args, comments, body, baseSha } = fixture(false, ["reviewer[bot]"], true);
-  expect(runUpdateLifecycle(args, cwd)).toMatchObject({ status: "preview", updates: plan.updates });
+it.each([false, true])("reproduces, approves and merges once with a simulated forge (security %s)", async security => {
+  const { plan, args, comments, body, baseSha } = fixture(false, ["reviewer[bot]"], true, security);
+  const preview = runUpdateLifecycle(args, cwd) as any;
+  expect(preview).toMatchObject({ status: "preview", updates: security ? [plan.updates[1]] : plan.updates });
   vi.stubEnv("PATH", tmp + ":" + process.env.PATH);
   vi.stubEnv("GH_TOKEN", "must-not-be-inherited");
   const bin = "#!" + process.execPath + "\nconst fs = require('fs'); if(process.env.GH_TOKEN || process.env.PRS_REVIEW_TOKEN) process.exit(1);\n";
@@ -218,13 +259,23 @@ it("ignores an unrelated new fixture image and edits just two locks without inhe
       fs.writeFileSync(file, JSON.stringify(lock));`,
     { mode: 0o700 },
   );
-  const { tree, files } = generateTree(cwd, tmp, plan);
+  if (security) {
+    writeFileSync(join(tmp, "npm"), bin +
+      'if(process.argv.includes("--version")) console.log("11.21.3"); else fs.writeFileSync("package-lock.json", ' +
+      JSON.stringify(JSON.stringify(securityLock("1.0.1"))) + ');', { mode: 0o700 });
+    const first = runUpdateLifecycle(["--file", "first.json", "--coverage", "first-coverage.json", "--qualify"], cwd);
+    expect(first).toMatchObject({ requiresFreshEvidence: true, updates: [{ risk: "security" }], held: [{ reasons: ["missing-lock-proof"] }] });
+    const final = runUpdateLifecycle([...args, "--qualify"], cwd);
+    expect(final).toMatchObject({tree: JSON.parse(readFileSync(join(cwd, "handoff.json"), "utf8")).securityBatch.tree,
+      updates: [{ risk: "security" }], held: [{ reasons: ["excluded"] }]});
+  }
+  const { tree, files } = generateTree(cwd, tmp, { ...plan, updates: preview.updates });
   expect(tree).toMatch(/^[a-f0-9]{40}$/);
-  expect(files.map((f) => f.path)).toEqual(["assets/package-lock.json", "composer.lock"]);
-  expect(JSON.parse(files[0].content).packages["node_modules/example-dependency"]).toEqual({
+  expect(files.map((f) => f.path)).toEqual(security ? ["assets/package-lock.json"] : ["assets/package-lock.json", "composer.lock"]);
+  expect(JSON.parse(files[0].content).packages["node_modules/example-dependency"]).toMatchObject({
     version: "1.0.1", dev: true,
   });
-  expect(files[1].content).toContain("1.0.30");
+  if (!security) expect(files[1].content).toContain("1.0.30");
   expect(gh).not.toHaveBeenCalled();
 
   const head = "a".repeat(40),
@@ -287,7 +338,8 @@ it("ignores an unrelated new fixture image and edits just two locks without inhe
         return json({ sha: tree });
       case "git/commits":
       case "git/commits/" + head:
-        return json({ sha: head, tree: { sha: tree }, parents: [{ sha: baseSha }] });
+      case "git/commits/" + "d".repeat(40):
+        return json({ sha: pr.head.sha, tree: { sha: tree }, parents: [{ sha: baseSha }] });
       case "git/matching-refs/heads/" + branch:
         return json(ref ? [{ ref: "refs/heads/" + branch, object: { sha: head } }] : []);
       case "git/refs":
@@ -326,6 +378,7 @@ it("ignores an unrelated new fixture image and edits just two locks without inhe
           data: {
             repository: {
               pullRequest: {
+                closingIssuesReferences: { totalCount: 0 },
                 reviewDecision: null,
                 reviewThreads: {
                   pageInfo: { hasNextPage: false },
@@ -348,12 +401,28 @@ it("ignores an unrelated new fixture image and edits just two locks without inhe
   });
   for (const mode of ["prepare", "verify", "review", "merge"]) {
     for (let run = 0; run < 2; ++run) {
+      if (security && mode === "review" && run === 0) {
+        const reviewArgs = [...args, "--state-dir", join(tmp, "state"), "--review"];
+        const auth = { token: "ghs_fixture", repository, login: approval.user.login };
+        const original = checks[0].external_id;
+        checks[0].external_id = original.replace(/c$/, "d");
+        expect(() => runUpdateLifecycle(reviewArgs, cwd, auth)).toThrow(/Mixed verification attempts/);
+        checks[0].external_id = original;
+        pr.head.sha = "d".repeat(40);
+        expect(() => runUpdateLifecycle(reviewArgs, cwd, auth)).toThrow(/Pull request changed/);
+        pr.head.sha = head;
+        expect(post).not.toHaveBeenCalled();
+      }
       if (mode === "review") {
         vi.stubEnv("PRS_REVIEW_TOKEN", "ghs_fixture");
         vi.stubEnv("PRS_REVIEW_LOGIN", approval.user.login);
         vi.stubEnv("PRS_REVIEW_REPOSITORY", repository);
       }
       const result = await runUpdateLifecycle([...args, "--state-dir", join(tmp, "state"), "--" + mode], cwd);
+      if (security && mode === "merge") expect(result).toMatchObject({
+        deployed: false, security: [{id: "CVE-2026-1234", severity: "High", detectedAt: "2026-11-27T12:03:00Z",
+          prSeconds: 420, approvalSeconds: 420, mergeSeconds: 420}],
+      });
       expect(result).toMatchObject({ status: mode === "verify" ? "requested" : mode === "review" ? "reviewed" : mode + "d" });
     }
   }
@@ -366,11 +435,32 @@ it("ignores an unrelated new fixture image and edits just two locks without inhe
     "dispatches",
     "pulls/10/merge",
   ]);
-}, 20000);
+}, 45000);
 
 it("qualifies without publishing and never combines qualification with mutation", () => {
   const {args} = fixture(true);
   expect(runUpdateLifecycle([...args, "--qualify"], cwd)).toMatchObject({status:"qualification", updates:[], tree:null});
   expect(() => runUpdateLifecycle([...args, "--qualify", "--prepare", "--state-dir", tmp], cwd)).toThrow();
+  expect(gh).not.toHaveBeenCalled();
+});
+
+it("holds a signed handoff if the advisory scan is replaced and the receipt digest recomputed", () => {
+  const { args, handoff, coverage } = fixture(false, ["reviewer[bot]"], false, true);
+  const report = JSON.parse(coverage.toString()), input = JSON.parse(handoff.toString());
+  report.observations[3].security[0].occurrences.pop();
+  const replaced = JSON.stringify(report);
+  input.coverageSha256 = hash(replaced);
+  writeFileSync(join(cwd, "handoff.json"), JSON.stringify(input));
+  writeFileSync(join(cwd, "coverage.json"), replaced);
+  expect(runUpdateLifecycle(args, cwd)).toMatchObject({updates: [], requiresFreshEvidence: true,
+    held: expect.arrayContaining([expect.objectContaining({ reasons: ["untrusted-security-batch"] })])});
+  expect(() => runUpdateLifecycle([...args, "--prepare", "--state-dir", join(tmp, "state")], cwd)).toThrow(/fresh signed/);
+  expect(gh).not.toHaveBeenCalled();
+});
+
+it("requires a fresh batch before preparing an unqualified routine neighbour", () => {
+  fixture(false, ["reviewer[bot]"], false, true);
+  const args = ["--file", "first.json", "--coverage", "first-coverage.json"];
+  expect(() => runUpdateLifecycle([...args, "--prepare", "--state-dir", join(tmp, "state")], cwd)).toThrow(/fresh signed/);
   expect(gh).not.toHaveBeenCalled();
 });

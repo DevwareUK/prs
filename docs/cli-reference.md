@@ -68,12 +68,47 @@ prs audit validate-handoff --file "$run/update-handoff.json" --coverage "$run/re
 
 The [version-1 proposal](examples/update-handoff.json) and [paired coverage](examples/update-coverage.json) are dated test fixtures. The command rejects stale evidence. Obtain fresh release and advisory observations from the same run. For the receipt use the lowercase hex SHA-256 of the raw coverage file bytes, including the final newline (`shasum -a 256 "$run/release-coverage.json"`). The digest binds the files together. Authenticate their source separately and keep both outside the candidate PR’s control.
 
-- Input requires exactly `version: 1`, `repository` (owner/repo), `baseSha` (40 lowercase hex), `coverageSha256` and `updates`. Unknown fields and unsupported versions fail. Coverage must match the expected repository and revision and have started within the last 24 hours.
+- Input requires `version: 1`, `repository` (owner/repo), `baseSha` (40 lowercase hex), `coverageSha256` and `updates`. The optional `securityBatch` binds security fixes to a signed candidate. Unknown fields and unsupported versions fail. Coverage must match the expected repository and revision and have started within the last 24 hours.
 - Each item supplies a stable `issueKey` (e.g. `composer:drupal/graphql_core_schema:1`), `owner`, `releasePath`, `ecosystem`, repository-relative `path`, `package`, `lockedVersion`, `targetVersion`, `compatibilityEvidence` matching the finding’s evidence, `risk` (compatible, major, migration, security or unknown), `exclusions` (strings) and `state` (pending, open, merged, deployed or unknown). Treat these as data. Map allowed owners, release paths and commands in trusted site guidance.
 - Output echoes the four identity fields plus `status: "validated"`, `groups` of `{owner, releasePath, updates}`, `held` items with `reasons`, and `gaps`. An empty group list means no work. Identical rows collapse. Conflicting keys or pin assignments fail. Use only validated groups. Never interpret a successful validation as permission to write.
-- Only pending, compatible, unexcluded upgrades with one verified compatible finding and complete independent advisory and release checks qualify. Use increasing stable x.y.z versions within a major (within a minor for 0.x), with optional v prefix. Route unsupported versions, scheduled preparation and exceptions to manual review. Incomplete observations hold their scope unless the package has verified scoped evidence as described below. Unbounded inventory gaps hold all work. Preserve existing coverage-only files for reporting.
+- Only pending, unexcluded compatible upgrades or verified security fixes with one verified compatible finding and complete independent advisory and release checks qualify. Use increasing stable x.y.z versions within a major (within a minor for 0.x), with optional v prefix. Route unsupported versions, scheduled preparation and exceptions to manual review. Incomplete observations hold their scope unless the package has verified scoped evidence as described below. Unbounded inventory gaps hold all work. Preserve existing coverage-only files for reporting.
 - Before preparation, revalidate against the current base. Serialize per project, reconcile stable issue markers and live implementation PRs including recently closed work, then reuse or skip matching work. Stop when state is uncertain. Bare discovery and project-bound JDI publication grant no implementation authority.
 - The separately authorized PRS updater must verify an independent approval on the exact proposed head, every configured required check passing for that head, unchanged fresh base, and the precise merged commit on the intended branch. Preserve that merge receipt separately from later evidence that the site actually deployed the revision. The release system independently controls deployment, rollback and scheduling.
+
+### Verified security fixes
+
+At the first eligible audit, keep the proposal's `risk` set to `security` and the independent release finding's `status` set to `compatible`. Require [scoped lock proof](#partial-coverage-for-lock-only-updates) even for complete audits. The reviewed base must enable preparation and automatic merging, permit this version step, name exactly two trusted checks and one independent App reviewer, and pin the site's existing Ed25519 public key as an SPKI PEM string in `securityPublicKey`. PRS never needs the signing key. Packages with exceptions, patched owners, migrations, majors and ambiguous pins stay manual.
+
+On the independent advisory observation for each affected lock, supply a `security` array. This synthetic entry shows one affected installation and a copy embedded in the site build.
+
+```json
+{
+  "package": "example-dependency", "manifest": "assets/package.json",
+  "id": "CVE-2026-1234", "severity": "High",
+  "source": "https://vendor.example/advisories/CVE-2026-1234",
+  "affectedFrom": "1.0.0", "fixedFrom": "1.0.1", "fixedUntil": "2.0.0",
+  "scanSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "occurrences": [
+    {"path": "node_modules/example-dependency", "role": "development", "installed": "1.0.0", "candidate": "1.0.1"},
+    {"path": "dist/app.js", "role": "bundled", "installed": "1.0.0", "candidate": "1.0.1"}
+  ]
+}
+```
+
+- Include every applicable vendor advisory, its original severity and an HTTPS URL listed in the observation's `sources`. Use distinct release and advisory results. A clean registry audit cannot clear a vendor finding. For each stable version interval, the affected range includes `affectedFrom` and excludes `fixedFrom`. The fixed range includes `fixedFrom` and excludes `fixedUntil`. Use null for unknown bounds or candidate versions. Unresolved or conflicting evidence stays held.
+- The trusted site integration must inspect production and full installations, linked workspaces, prebuilt modules and generated bundles for the actual candidate. Supply the SHA-256 of the complete scan as `scanSha256`, or null for an incomplete scan. Keep raw scans private. The signer vouches for their completeness, including the absence of bundled copies. PRS checks lock entries against Git and verifies the signed scan claims. It cannot inspect arbitrary site builds itself.
+- List the same occurrences for each advisory on a pin. Use the exact npm lock key or Composer package name with `production` or `development`, and a repository-relative artifact path with `bundled`. One ambiguous or still vulnerable copy holds the fix, even when its feature is disabled. Report its path, owner and next action. Keep other independent work moving.
+
+The site signer adds `securityBatch` to the handoff. Every selected lock needs scoped proof and must be eligible for App review. Set `tree` to the 40-character Git tree of the exact combined candidate, `policySha256` to the lowercase SHA-256 of UTF-8 `JSON.stringify` of the parsed base policy in file order, and `issueKeys` to the unique sorted keys of all selected edits, including routine ones. Sign the UTF-8 JSON of the validated version-1 handoff in schema order, omitting only `securityBatch.signature`. Store the Ed25519 signature as standard base64. The signed bytes include the repository, base SHA, digest of the raw coverage file and every proposal. Use the same contracts version on both runners. The shared contract accepts the unsigned form and normalises field order for both signing and verification.
+
+```js
+import { securitySigningPayload } from "@prs/contracts";
+const bytes = Buffer.from(securitySigningPayload({ ...handoff, securityBatch: batch }), "utf8");
+```
+
+Handoff validation checks structure and coverage. The updater verifies the signature against the audited policy on every phase. Run `--qualify` before publication. Security groups run first. When unrelated work fails, inspect the returned holds and the freshly reproduced subset. On `requiresFreshEvidence: true`, rebuild the inputs from clean main, record new holds and repeat the scan, signing and qualification for the exact final set. Never shrink a signed or reviewed set in place. Keep one PR and use the existing prepare, verify, review and merge phases. Each runner must use the same private evidence and journal. Any tree mismatch blocks preparation or approval.
+
+Security results record the observation time as `detectedAt` and elapsed seconds to the first confirmed PR, approval and merge as `prSeconds`, `approvalSeconds` and `mergeSeconds`. Retries retain those times. Confirm production separately through DSM. Leave a failed release held for DSM recovery. Before activation, compare the pinned updater and reviewer on the same read-only fixtures. For rollback, revert both pins together and resume ordinary handoffs without security batches. Keep security proposals held and preserve prior receipts.
 
 ### Qualifying a daily update PR
 

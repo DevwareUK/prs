@@ -1,3 +1,4 @@
+import { riskHold } from "./update-security";
 import { requireProof, type Plan, type Policy } from "./update-lifecycle-plan";
 import type { Candidate, Live } from "./update-lifecycle-run";
 
@@ -32,9 +33,11 @@ export function reviewer(plan: Plan, candidate: Candidate, auth: ReviewCredentia
   requireProof(
     updates.every(
       (edit) =>
+        !riskHold(edit, edit.security) &&
+        (edit.risk !== "security" || (edit.proof && plan.securityBatch?.tree === candidate.tree)) &&
         ["npm", "composer"].includes(edit.ecosystem) && !Object.hasOwn(policy.exceptions, edit.package),
     ),
-    "Automatic review supports only compatible lock updates without exceptions",
+    "Automatic review supports only verified lock updates without exceptions",
   );
   return {
     login,
